@@ -1,0 +1,10 @@
+data/
+__pycache__/
+*.pyc
+.env
+.venv/
+artifacts/
+submission/*.zip
+submission/*.mp4
+submission/*.webm
+.DS_Store
