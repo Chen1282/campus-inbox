@@ -10,6 +10,16 @@ from app.ai import AI
 from app.core import Problem, now
 
 
+def poster_checks(vision):
+    analysis = vision["analysis"]
+    def found(value):
+        return any(t.get("due_at") == value and t.get("verified") for t in analysis["tasks"]) or any(
+            e.get("value") == value and e.get("verified") for e in analysis["entities"])
+    return {"poster_transcription": "编程挑战赛" in vision["content"],
+            "poster_registration_date": found("2026-12-05T17:00:00+08:00"),
+            "poster_submission_date": found("2026-12-10T22:00:00+08:00")}
+
+
 def main():
     if "--run" not in sys.argv:
         print("No requests made. Configure OPENAI_API_KEY or data/server.env, then run with --run.")
@@ -33,8 +43,7 @@ def main():
             "text_category": extracted["category"] == "比赛",
             "text_registration_deadline": any(t.get("due_at") == "2026-12-05T17:00:00+08:00" for t in extracted["tasks"]),
             "text_submission_deadline": any(t.get("due_at") == "2026-12-10T22:00:00+08:00" for t in extracted["tasks"]),
-            "poster_transcription": "编程挑战赛" in vision["content"],
-            "poster_deadline": any(t.get("due_at") == "2026-12-05T17:00:00+08:00" for t in vision["analysis"]["tasks"]),
+            **poster_checks(vision),
             "qa_valid_source": any(c["id"] == "synthetic-fixture" for c in answer["citations"]),
             "qa_materials": all(term in answer["answer"] for term in ("代码", "文档", "视频")),
         }
@@ -42,6 +51,7 @@ def main():
                   "passed": all(checks.values()), "checks": checks, "usage": client.status()["usage"]}
         output = ROOT / "artifacts" / "live-ai-check.json"
         output.parent.mkdir(parents=True, exist_ok=True)
+        (output.parent / "live-ai-details.json").write_text(json.dumps({"text": extracted, "poster": vision, "qa": answer}, ensure_ascii=False, indent=2), "utf-8")
         output.write_text(json.dumps(report, ensure_ascii=False, indent=2), "utf-8")
         print(json.dumps(report, ensure_ascii=True, indent=2))
         return 0 if report["passed"] else 1

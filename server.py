@@ -169,7 +169,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(target.read_bytes(), mime=mime + ("; charset=utf-8" if mime.startswith("text/") else ""))
                 return
             if path == "/api/health" and not mutation:
-                self.send({"ok": True, "version": "1.1.0", "authenticated": self.authenticated()})
+                self.send({"ok": True, "version": "1.1.1", "authenticated": self.authenticated()})
                 return
             if path in ("/api/auth/login", "/api/auth/register") and mutation:
                 data = self.json_body()
@@ -220,7 +220,9 @@ class Handler(BaseHTTPRequestHandler):
         parts = path.strip("/").split("/")
         if path == "/api/items":
             duplicates = store.duplicates(text(data.get("content", "")), data.get("url", ""))
-            if duplicates and not data.get("allow_duplicate"):
+            only_similar = bool(duplicates) and all(row["reason"] == "正文相似" for row in duplicates)
+            allow_similar = data.get("allow_similar") is True and only_similar
+            if duplicates and not data.get("allow_duplicate") and not allow_similar:
                 self.send({"error": "发现相同或相似资料，请先核对", "duplicates": duplicates}, 409)
                 return
             self.send(store.create(data), 201)

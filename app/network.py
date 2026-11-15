@@ -3,12 +3,23 @@ import http.client
 import ipaddress
 import socket
 import ssl
+import re
 import xml.etree.ElementTree as ET
 from urllib.parse import urlsplit, urljoin
 
 from .core import Problem, canonical_url, read_html
 
 MAX_DOWNLOAD = 3 * 1024 * 1024
+
+
+def decode_body(payload, charset=None):
+    if charset is None:
+        declaration = re.search(br"<meta\b[^>]*\bcharset\s*=\s*[\"']?([a-zA-Z0-9_-]+)", payload[:4096], re.I)
+        charset = declaration[1].decode("ascii") if declaration else "utf-8"
+    try:
+        return payload.decode(charset, errors="replace")
+    except LookupError:
+        raise Problem("网页编码不支持，请使用原文粘贴", 502)
 
 
 def resolve_public(url):
@@ -70,11 +81,7 @@ def download(url, redirects=0):
         payload = response.read(MAX_DOWNLOAD + 1)
         if len(payload) > MAX_DOWNLOAD:
             raise Problem("网页超过 3 MB，请使用原文粘贴")
-        charset = response.headers.get_content_charset() or "utf-8"
-        try:
-            html = payload.decode(charset, errors="replace")
-        except LookupError:
-            raise Problem("网页编码不支持，请使用原文粘贴", 502)
+        html = decode_body(payload, response.headers.get_content_charset())
         return html, mime, url
     except (OSError, http.client.HTTPException):
         raise Problem("网页读取失败或超时；部分平台限制抓取，可改用粘贴原文", 502)
@@ -105,8 +112,10 @@ def feed(url):
         def get(*tags):
             for tag in tags:
                 element = node.find(tag)
-                if element is not None and element.text:
-                    return element.text
+                if element is not None:
+                    value = "".join(element.itertext()).strip()
+                    if value:
+                        return value
             return ""
         link = get("link")
         if not link:

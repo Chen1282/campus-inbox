@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.core import Store, Problem, rule_analysis, validate_analysis, read_html, calendar, date_value, canonical_url
 from app.ai import AI
 from app.demo import seed
-from app.network import resolve_public, feed
+from app.network import resolve_public, feed, decode_body
 from server import CampusServer
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -73,6 +73,12 @@ class PersistenceTests(Base):
         self.assertEqual(len(self.store.items("准备材料")), 1)
         self.store.update(item["id"], {"revision": 1, "content": "完全不同的内容", "analysis": None})
         self.assertEqual(self.store.items("代码仓库"), [])
+        self.assertEqual(self.store.items("准备材料"), [])
+
+    def test_server_invalidates_analysis_when_only_original_is_edited(self):
+        item = self.item(analysis=analysis())
+        updated = self.store.update(item["id"], {"revision": 1, "content": "最新通知：时间已取消"})
+        self.assertIsNone(updated["analysis"])
         self.assertEqual(self.store.items("准备材料"), [])
 
     def test_duplicate_url_and_exact_body(self):
@@ -166,6 +172,17 @@ class PersistenceTests(Base):
 
 
 class ExtractionTests(unittest.TestCase):
+    def test_entity_value_must_match_its_evidence(self):
+        data = analysis()
+        data["entities"][0]["value"] = "体育馆"
+        result = validate_analysis(data, NOTICE, "test")
+        self.assertFalse(result["entities"][0]["verified"])
+        self.assertTrue(result["warnings"])
+
+    def test_iso_entity_date_can_match_chinese_original(self):
+        data = analysis()
+        data["entities"] = [{"name":"报名截止", "value":"2026-12-05T17:00:00+08:00", "evidence":"报名截止：2026年12月05日 17:00"}]
+        self.assertTrue(validate_analysis(data, NOTICE, "test")["entities"][0]["verified"])
     def test_reader_removes_executable_markup(self):
         result = read_html('<title>校园通知</title><script>alert(1)</script><nav>菜单</nav><article><h1>通知</h1><p>报名材料 &amp; 时间</p><iframe>隐藏</iframe></article>')
         self.assertEqual(result["title"], "校园通知")
@@ -270,6 +287,13 @@ class AITests(Base):
         self.assertEqual(result["scope"], 0)
         self.assertEqual(result["citations"], [])
 
+    def test_qa_source_list_without_inline_citation_is_rejected(self):
+        item = self.item()
+        client = self.client(lambda *_: response({"answer":"需要代码仓库。", "citations":[item["id"]]}))
+        with self.assertRaises(Problem) as context:
+            client.ask("编程比赛材料", self.store.items())
+        self.assertEqual(context.exception.status, 502)
+
     def test_poster_size_and_type_guard(self):
         client = self.client(lambda *_: self.fail("invalid image must not be sent"))
         for data in ("data:text/html;base64,aA==", "data:image/png;base64,aA==", "https://example.com/a.png"):
@@ -304,6 +328,18 @@ class AITests(Base):
 
 
 class NetworkTests(unittest.TestCase):
+    def test_chinese_html_declared_encoding_and_header_priority(self):
+        payload = '<meta charset="gb2312"><p>校园报名通知</p>'.encode("gb2312")
+        self.assertIn("校园报名通知", decode_body(payload))
+        payload = '<meta charset="gb2312"><p>校园报名通知</p>'.encode("utf-8")
+        self.assertIn("校园报名通知", decode_body(payload, "utf-8"))
+
+    def test_atom_xhtml_body_is_preserved(self):
+        atom = '<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>校园讲座</title><content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p>报名截止：2026年12月5日</p><p>地点：图书馆</p></div></content></entry></feed>'
+        with patch("app.network.download", return_value=(atom, "application/xml", "https://example.com/feed")):
+            result = feed("https://example.com/feed")[0]
+        self.assertIn("图书馆", result["content"])
+        self.assertIn("报名截止", result["content"])
     def test_ssrf_rejects_private_mixed_and_metadata(self):
         for address in ("127.0.0.1", "10.0.0.1", "169.254.169.254", "::1", "192.168.1.1"):
             with patch("app.network.socket.getaddrinfo", return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 80))]):
@@ -433,6 +469,15 @@ class HTTPTests(Base):
         self.assertEqual(self.request("/api/analyze",{"content":NOTICE})[0],429)
         status=json.loads(self.request("/api/ai-status")[1])
         self.assertEqual(status["quota"],{"used":1,"limit":1})
+
+    def test_batch_import_retains_similar_updates_but_rejects_exact_duplicates(self):
+        first = {"title":"第一版报名通知", "content":NOTICE, "url":"https://example.com/version1"}
+        second = {"title":"更正后的报名通知", "content":NOTICE.replace("12月05日", "12月08日"),
+                  "url":"https://example.com/version2", "allow_similar":True}
+        self.assertEqual(self.request("/api/items", first)[0],201)
+        self.assertEqual(self.request("/api/items", second)[0],201)
+        self.assertEqual(self.request("/api/items", {**first,"allow_similar":True})[0],409)
+        self.assertEqual(len(json.loads(self.request("/api/items")[1])["items"]),2)
 
 
 if __name__ == "__main__":

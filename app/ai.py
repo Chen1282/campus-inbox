@@ -144,6 +144,8 @@ citations 只能包含你实际引用的 sources 的 id。不得编造报名截�
         used_numbers = [int(x) for x in re.findall(r"\[(\d+)\]", answer)]
         if any(x < 1 or x > len(ids) for x in used_numbers):
             raise Problem("AI 回答中的引用编号无效，请重试", 502)
+        if ids and not used_numbers:
+            raise Problem("AI 回答未标注资料引用，回答未展示，请重试", 502)
         if not ids:
             answer = "现有资料不足以生成带来源的回答。请补充相关通知，或缩小问题范围。"
         return {"answer": answer, "citations": [{"id": i, "title": by_id[i]["title"]} for i in ids],

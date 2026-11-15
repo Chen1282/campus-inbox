@@ -205,7 +205,20 @@ def validate_analysis(data, content, model):
             if not verified:
                 result["warnings"].append("部分提取未能匹配原文依据，已标记为待核对。")
             if kind == "entities":
-                result[kind].append({"name": text(row.get("name", ""), 40), "value": text(row.get("value", ""), 400),
+                name, value = text(row.get("name", ""), 40), text(row.get("value", ""), 400)
+                value_matches = bool(normalized(value)) and normalized(value) in normalized(evidence)
+                if not value_matches:
+                    try:
+                        actual = datetime.fromisoformat(date_value(value))
+                        explicit = re.search(r"(20\d{2})[年/.-](\d{1,2})[月/.-](\d{1,2})日?(?:[^\d\n]{0,8}(\d{1,2})[:：](\d{2}))?", evidence)
+                        parts = tuple(map(int, explicit.groups())) if explicit and explicit[4] is not None else ()
+                        value_matches = parts == (actual.year, actual.month, actual.day, actual.hour, actual.minute)
+                    except (Problem, TypeError):
+                        pass
+                verified = verified and value_matches
+                if not verified:
+                    result["warnings"].append("部分实体的值未能与原文依据对应，请核对标记项。")
+                result[kind].append({"name": name, "value": value,
                                      "evidence": evidence, "verified": verified})
             else:
                 due = None
@@ -379,6 +392,8 @@ class Store:
                 if data["analysis"] is not None and (not isinstance(data["analysis"], dict) or len(json.dumps(data["analysis"])) > 30000):
                     raise Problem("分析格式不正确")
                 values["analysis"] = json.dumps(data["analysis"], ensure_ascii=False) if data["analysis"] is not None else None
+            if "content" in values and values["content"] != old["content"]:
+                values["analysis"] = None
             if values:
                 values["updated_at"] = now()
                 clauses = ",".join(f"{k}=?" for k in values)
