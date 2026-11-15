@@ -12,12 +12,12 @@ from app.core import Problem, now
 
 def main():
     if "--run" not in sys.argv:
-        print("No requests made. Configure OPENAI_API_KEY or encrypted local settings, then run with --run.")
+        print("No requests made. Configure OPENAI_API_KEY or data/server.env, then run with --run.")
         print("This check sends only original synthetic fixtures and makes 3 billable OpenAI requests.")
         return 0
     client = AI(ROOT / "data")
     if not client.key:
-        print("No key found. Use OPENAI_API_KEY or the Windows-encrypted setting; session-only UI keys are not shared with this script.")
+        print("No key found. Configure OPENAI_API_KEY or data/server.env on the backend.")
         return 2
     content = (ROOT / "examples" / "演示通知.txt").read_text("utf-8")
     poster = ROOT / "web" / "sample-poster.jpg"

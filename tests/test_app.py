@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.core import Store, Problem, rule_analysis, validate_analysis, read_html, calendar, date_value, canonical_url
-from app.ai import AI, protect_windows
+from app.ai import AI
 from app.demo import seed
 from app.network import resolve_public, feed
 from server import CampusServer
@@ -288,17 +288,19 @@ class AITests(Base):
         self.assertEqual(result["content"], NOTICE)
         self.assertTrue(result["analysis"]["tasks"][0]["verified"])
 
-    @unittest.skipUnless(sys.platform == "win32", "Windows DPAPI only")
-    def test_dpapi_roundtrip_and_no_plaintext_storage(self):
-        original = b"sk-fixture-local-only"
-        self.assertEqual(protect_windows(protect_windows(original), decrypt=True), original)
-        client = self.client(lambda *_: response({"ok": True}))
-        client.configure({"key": original.decode(), "model": "gpt-4.1-mini", "persist_key": True})
-        self.assertNotIn(original.decode(), client.path.read_text())
-        reopened = AI(self.path / "ai")
-        self.assertEqual(reopened.key, original.decode())
-        client.configure({"clear_key": True})
-        self.assertNotIn("encrypted_key", client.path.read_text())
+    def test_backend_config_and_environment_override(self):
+        directory = self.path / "backend"
+        directory.mkdir()
+        (directory / "server.env").write_text('OPENAI_API_KEY=sk-fixture-server\nOPENAI_MODEL=gpt-4.1-mini\n', 'utf-8')
+        with patch.dict("os.environ", {}, clear=True):
+            client = AI(directory)
+            self.assertEqual(client.key, "sk-fixture-server")
+            self.assertNotIn(client.key, json.dumps(client.status()))
+        with patch.dict("os.environ", {"OPENAI_API_KEY":"sk-fixture-env", "OPENAI_MODEL":"gpt-test"}, clear=True):
+            client = AI(directory)
+            self.assertEqual(client.key, "sk-fixture-env")
+            self.assertEqual(client.model, "gpt-test")
+
 
 
 class NetworkTests(unittest.TestCase):
@@ -329,6 +331,8 @@ class HTTPTests(Base):
     def setUp(self):
         super().setUp()
         self.server = CampusServer(("127.0.0.1", 0), self.path / "http")
+        self.owner = self.server.accounts.register({"account":"test-owner", "name":"Test Owner", "password":"fixture-password-123"})
+        self.token = self.server.accounts.new_session(self.owner)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
 
@@ -340,7 +344,7 @@ class HTTPTests(Base):
 
     def request(self, path, body=None, auth=True, headers=None):
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
-        values = {"Authorization": "Bearer " + self.server.token} if auth else {}
+        values = {"Authorization": "Bearer " + self.token} if auth else {}
         if body is not None:
             values["Content-Type"] = "application/json"
         values.update(headers or {})
@@ -354,6 +358,9 @@ class HTTPTests(Base):
     def test_auth_bootstrap_host_and_origin(self):
         self.assertEqual(self.request("/api/items", auth=False)[0], 401)
         code, _, headers = self.request("/", auth=False)
+        self.assertEqual(code, 200)
+        self.assertNotIn("Set-Cookie", headers)
+        code, _, headers = self.request("/api/auth/login", {"account":"test-owner", "password":"fixture-password-123"}, auth=False)
         self.assertEqual(code, 200)
         self.assertIn("HttpOnly", headers["Set-Cookie"])
         self.assertIn("SameSite=Strict", headers["Set-Cookie"])
@@ -375,14 +382,57 @@ class HTTPTests(Base):
         self.assertIn("attachment", headers["Content-Disposition"])
         backup = json.loads(self.request("/api/export")[1])
         self.assertEqual(len(backup["tasks"]), 1)
-        self.assertNotIn(self.server.token, json.dumps(backup))
+        self.assertNotIn(self.token, json.dumps(backup))
 
     def test_ai_unconfigured_and_malformed_input(self):
         self.server.ai.key = ""
-        self.assertEqual(self.request("/api/analyze", {"content": NOTICE})[0], 422)
+        self.assertEqual(self.request("/api/analyze", {"content": NOTICE})[0], 503)
         self.assertEqual(self.request("/api/items", [1, 2])[0], 400)
         self.assertEqual(self.request("/api/items", {"title": "", "content": ""})[0], 400)
-        self.assertEqual(self.request("/api/login", {"token": "wrong"}, auth=False)[0], 401)
+        self.assertEqual(self.request("/api/auth/login", {"account":"test-owner", "password":"wrong"}, auth=False)[0], 401)
+
+    def test_users_are_isolated_for_reads_writes_search_and_export(self):
+        item = json.loads(self.request("/api/items", {"title":"Private A", "content":NOTICE})[1])
+        self.request("/api/items/"+item["id"]+"/tasks", {"title":"Private task A"})
+        other = self.server.accounts.register({"account":"test-other", "password":"fixture-password-456"})
+        token = self.server.accounts.new_session(other)
+        headers = {"Authorization":"Bearer "+token}
+        self.assertEqual(json.loads(self.request("/api/items", headers=headers)[1])["items"], [])
+        self.assertEqual(json.loads(self.request("/api/tasks", headers=headers)[1])["tasks"], [])
+        self.assertEqual(json.loads(self.request("/api/items?q=%E6%8A%A5%E5%90%8D", headers=headers)[1])["items"], [])
+        self.assertEqual(self.request("/api/items/"+item["id"], {"revision":1,"title":"Attempted overwrite"}, headers=headers)[0],404)
+        self.assertEqual(self.request("/api/items/"+item["id"]+"/tasks", {"title":"Attempted task"}, headers=headers)[0],404)
+        backup=json.loads(self.request("/api/export", headers=headers)[1])
+        self.assertEqual(backup["items"],[])
+        self.assertEqual(self.server.user_store(self.owner["id"]).get(item["id"])["title"],"Private A")
+
+    def test_registration_password_storage_and_logout(self):
+        code, raw, headers=self.request("/api/auth/register", {"account":"new-user", "name":"New User", "password":"fixture-strong-password"}, auth=False)
+        self.assertEqual(code,201)
+        user=json.loads(raw)["user"]
+        self.assertEqual(set(user),{"id","account","name"})
+        cookie=headers["Set-Cookie"].split(";")[0]
+        self.assertEqual(self.request("/api/me",auth=False,headers={"Cookie":cookie})[0],200)
+        self.request("/api/auth/logout",{},auth=False,headers={"Cookie":cookie})
+        self.assertEqual(self.request("/api/me",auth=False,headers={"Cookie":cookie})[0],401)
+        with self.server.accounts.connect() as db:
+            row=db.execute("SELECT password_hash FROM users WHERE id=?",(user["id"],)).fetchone()
+        self.assertNotEqual(row[0],"fixture-strong-password")
+        self.assertEqual(len(row[0]),64)
+
+    def test_no_browser_key_configuration_and_per_user_ai_quota(self):
+        self.server.ai.key="sk-fixture-hidden-owner-key"
+        status=json.loads(self.request("/api/ai-status")[1])
+        self.assertEqual(set(status),{"configured","quota"})
+        self.assertNotIn(self.server.ai.key,json.dumps(status))
+        self.assertEqual(self.request("/api/settings",{"key":"overwrite-attempt"})[0],404)
+        self.assertEqual(self.server.ai.key,"sk-fixture-hidden-owner-key")
+        self.server.ai_daily_limit=1
+        self.server.ai.transport=lambda *_: response(analysis())
+        self.assertEqual(self.request("/api/analyze",{"content":NOTICE})[0],200)
+        self.assertEqual(self.request("/api/analyze",{"content":NOTICE})[0],429)
+        status=json.loads(self.request("/api/ai-status")[1])
+        self.assertEqual(status["quota"],{"used":1,"limit":1})
 
 
 if __name__ == "__main__":

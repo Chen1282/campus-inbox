@@ -2,11 +2,10 @@
 from __future__ import annotations
 
 import argparse
-import hmac
 import ipaddress
 import json
 import mimetypes
-import secrets
+import os
 import socket
 import threading
 import time
@@ -16,8 +15,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs, unquote
 
+from app.auth import Accounts
 from app.ai import AI
-from app.core import Store, Problem, text, rule_analysis, read_html, calendar
+from app.core import Store, Problem, text, rule_analysis, read_html, calendar, now
 from app.demo import seed
 from app import network
 
@@ -30,19 +30,32 @@ class CampusServer(ThreadingHTTPServer):
     def __init__(self, address, directory, ai=None):
         self.data_directory = Path(directory)
         self.data_directory.mkdir(parents=True, exist_ok=True)
-        self.store = Store(self.data_directory / "campus.sqlite3")
+        self.accounts = Accounts(self.data_directory)
+        self.stores = {}
+        self.stores_lock = threading.Lock()
         self.ai = ai or AI(self.data_directory)
-        token_path = self.data_directory / "access-token"
-        if not token_path.exists():
-            token_path.write_text(secrets.token_urlsafe(32), "utf-8")
-        self.token = token_path.read_text("utf-8").strip()
+        self.public_origin = os.environ.get("APP_ORIGIN", "").rstrip("/")
+        self.ai_daily_limit = int(os.environ.get("AI_DAILY_LIMIT", "30"))
+        if not 1 <= self.ai_daily_limit <= 10000:
+            raise ValueError("AI_DAILY_LIMIT must be between 1 and 10000")
         self.allowed_hosts = {"localhost", "127.0.0.1", "::1"}
+        if self.public_origin:
+            parsed = urlsplit(self.public_origin)
+            if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.path:
+                raise ValueError("APP_ORIGIN must be an http/https origin")
+            self.allowed_hosts.add(parsed.hostname)
         self.allowed_hosts.update(row[4][0] for row in socket.getaddrinfo(socket.gethostname(), None))
         if address[0] not in ("0.0.0.0", "::"):
             self.allowed_hosts.add(address[0])
         self.login_attempts = {}
         self.login_lock = threading.Lock()
         super().__init__(address, Handler)
+
+    def user_store(self, user_id):
+        with self.stores_lock:
+            if user_id not in self.stores:
+                self.stores[user_id] = Store(self.data_directory / "users" / user_id / "campus.sqlite3")
+            return self.stores[user_id]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -55,17 +68,18 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass  # URLs and headers can contain private campus information; no request logging.
 
-    def headers_common(self, mime, cookie=False):
+    def headers_common(self, mime, cookie=None):
         self.send_header("Content-Type", mime)
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'")
-        if cookie:
-            self.send_header("Set-Cookie", f"campus_session={self.server.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000")
+        if cookie is not None:
+            secure = "; Secure" if self.server.public_origin.startswith("https://") else ""
+            self.send_header("Set-Cookie", f"campus_session={cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age={604800 if cookie else 0}{secure}")
 
-    def send(self, data, status=200, mime="application/json; charset=utf-8", cookie=False, filename=None):
+    def send(self, data, status=200, mime="application/json; charset=utf-8", cookie=None, filename=None):
         if mime.startswith("application/json"):
             payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
         else:
@@ -89,23 +103,31 @@ class Handler(BaseHTTPRequestHandler):
         if host not in self.server.allowed_hosts:
             raise Problem("不允许此主机名访问，请使用本机地址", 403)
         origin = self.headers.get("Origin")
-        if origin and origin != "http://" + self.headers.get("Host"):
+        expected_origin = self.server.public_origin or "http://" + self.headers.get("Host", "")
+        if origin and origin != expected_origin:
             raise Problem("不允许跨站请求", 403)
         if self.headers.get("Sec-Fetch-Site") == "cross-site":
             # Top-level navigation may open captured fragments; it cannot mutate state.
             if self.command != "GET" or urlsplit(self.path).path.startswith("/api/"):
                 raise Problem("不允许跨站请求", 403)
 
-    def authenticated(self):
+    def session_token(self):
         header = self.headers.get("Authorization", "")
-        token = header[7:] if header.startswith("Bearer ") else ""
-        if not token:
-            try:
-                cookie = SimpleCookie(self.headers.get("Cookie", ""))
-                token = cookie["campus_session"].value if "campus_session" in cookie else ""
-            except Exception:
-                token = ""
-        return bool(token) and hmac.compare_digest(token, self.server.token)
+        if header.startswith("Bearer "):
+            return header[7:]
+        try:
+            cookie = SimpleCookie(self.headers.get("Cookie", ""))
+            return cookie["campus_session"].value if "campus_session" in cookie else ""
+        except Exception:
+            return ""
+
+    def authenticated(self):
+        self.user = self.server.accounts.identify(self.session_token())
+        return self.user is not None
+
+    @property
+    def store(self):
+        return self.server.user_store(self.user["id"])
 
     def json_body(self):
         if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
@@ -144,27 +166,24 @@ class Handler(BaseHTTPRequestHandler):
                 mime = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
                 if target.suffix == ".js":
                     mime = "application/javascript"
-                self.send(target.read_bytes(), mime=mime + ("; charset=utf-8" if mime.startswith("text/") else ""),
-                          cookie=self.local and path in ("/", "/index.html"))
+                self.send(target.read_bytes(), mime=mime + ("; charset=utf-8" if mime.startswith("text/") else ""))
                 return
             if path == "/api/health" and not mutation:
-                self.send({"ok": True, "version": "1.0.0", "authenticated": self.authenticated()})
+                self.send({"ok": True, "version": "1.1.0", "authenticated": self.authenticated()})
                 return
-            if path == "/api/login" and mutation:
+            if path in ("/api/auth/login", "/api/auth/register") and mutation:
                 data = self.json_body()
                 with self.server.login_lock:
-                    attempts = self.server.login_attempts.get(self.client_address[0], [])
-                    attempts = [t for t in attempts if time.monotonic() - t < 60]
-                    if len(attempts) >= 5:
+                    key = (self.client_address[0], path)
+                    attempts = [t for t in self.server.login_attempts.get(key, []) if time.monotonic() - t < 60]
+                    if len(attempts) >= (6 if path.endswith("register") else 20):
                         raise Problem("尝试次数过多，请一分钟后重试", 429)
-                    valid = isinstance(data.get("token"), str) and hmac.compare_digest(data["token"], self.server.token)
-                    if not valid:
-                        self.server.login_attempts[self.client_address[0]] = attempts + [time.monotonic()]
-                        raise Problem("连接口令不正确", 401)
-                self.send({"ok": True}, cookie=True)
+                    self.server.login_attempts[key] = attempts + [time.monotonic()]
+                user = self.server.accounts.register(data) if path.endswith("register") else self.server.accounts.login(data)
+                self.send({"user": user}, 201 if path.endswith("register") else 200, cookie=self.server.accounts.new_session(user))
                 return
             if not self.authenticated():
-                raise Problem("请先输入电脑端提供的连接口令", 401)
+                raise Problem("请先登录你的拾页账号", 401)
             if mutation:
                 self.post(path, self.json_body())
             else:
@@ -178,20 +197,17 @@ class Handler(BaseHTTPRequestHandler):
             self.send({"error": "服务器内部错误，请查看本机终端记录"}, 500)
 
     def get(self, path):
-        store = self.server.store
+        store = self.store
         params = parse_qs(urlsplit(self.path).query)
         if path == "/api/items":
             self.send({"items": store.items(params.get("q", [""])[0], params.get("deleted", ["0"])[0] == "1")})
         elif path == "/api/tasks":
             self.send({"tasks": store.tasks()})
-        elif path == "/api/settings":
-            self.send(self.server.ai.status())
-        elif path == "/api/pairing":
-            if not self.local:
-                raise Problem("请在电脑本机查看连接口令", 403)
-            addresses = sorted(h for h in self.server.allowed_hosts if h not in ("localhost", "127.0.0.1", "::1") and ":" not in h)
-            self.send({"token": self.server.token, "addresses": [f"http://{h}:{self.server.server_port}" for h in addresses],
-                       "lan_enabled": self.server.server_address[0] == "0.0.0.0"})
+        elif path == "/api/me":
+            self.send({"user": self.user})
+        elif path == "/api/ai-status":
+            quota = self.server.accounts.quota(self.user["id"], now()[:10], self.server.ai_daily_limit)
+            self.send({"configured": bool(self.server.ai.key), "quota": quota})
         elif path == "/api/export":
             self.send(store.export(), filename="campus-inbox-backup.json")
         elif path == "/api/calendar":
@@ -200,7 +216,7 @@ class Handler(BaseHTTPRequestHandler):
             raise Problem("接口不存在", 404)
 
     def post(self, path, data):
-        store, ai = self.server.store, self.server.ai
+        store, ai = self.store, self.server.ai
         parts = path.strip("/").split("/")
         if path == "/api/items":
             duplicates = store.duplicates(text(data.get("content", "")), data.get("url", ""))
@@ -219,8 +235,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/rules":
             self.send({"analysis": rule_analysis(text(data.get("content", "")), text(data.get("title", ""), 240))})
         elif path == "/api/analyze":
+            self.reserve_ai()
             self.send(ai.analyze(text(data.get("content", "")), text(data.get("title", ""), 240), data.get("image")))
         elif path == "/api/ask":
+            self.reserve_ai()
             self.send(ai.ask(data.get("question", ""), store.items()))
         elif path == "/api/capture":
             self.send(network.capture(data.get("url", "")))
@@ -228,19 +246,20 @@ class Handler(BaseHTTPRequestHandler):
             self.send({"items": network.feed(data.get("url", ""))})
         elif path == "/api/html":
             self.send(read_html(text(data.get("html", ""), 3 * 1024 * 1024)))
-        elif path == "/api/settings":
-            if not self.local:
-                raise Problem("请在电脑本机配置 API", 403)
-            self.send(ai.configure(data))
-        elif path == "/api/ai-test":
-            result, model = ai.complete("返回 JSON 对象 {\"ok\":true}，不要输出其他字段。", "测试连接")
-            self.send({"ok": result.get("ok") is True, "model": model})
+        elif path == "/api/auth/logout":
+            self.server.accounts.logout(self.session_token())
+            self.send({"ok": True}, cookie="")
         elif path == "/api/import":
             self.send(store.restore(data))
         elif path == "/api/demo":
             self.send(seed(store))
         else:
             raise Problem("接口不存在", 404)
+
+    def reserve_ai(self):
+        if not self.server.ai.key:
+            raise Problem("AI 服务尚未开通，请联系项目维护者", 503)
+        self.server.accounts.quota(self.user["id"], now()[:10], self.server.ai_daily_limit, reserve=True)
 
 
 def main():
@@ -253,7 +272,7 @@ def main():
     print(f"Campus Inbox running: http://127.0.0.1:{server.server_port}", flush=True)
     print("Data: " + str(args.data_dir.resolve()), flush=True)
     if args.host == "0.0.0.0":
-        print("LAN mode enabled. View pairing information in Settings on this computer. Use trusted networks only.", flush=True)
+        print("LAN mode enabled. Users must register and log in to their own workspace. Use trusted networks only.", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

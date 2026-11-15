@@ -31,7 +31,7 @@ def main():
         checks.append(("SQLite persistence", False, type(error).__name__))
     for name, passed, detail in checks:
         print(("PASS " if passed else "FAIL ") + name + ": " + detail)
-    print("OpenAI connectivity: not tested; use Settings > Test connection after configuring your key.")
+    print("OpenAI connectivity: not tested; configure the backend and run scripts/live_ai_check.py --run.")
     return 0 if all(passed for _, passed, _ in checks) else 1
 
 

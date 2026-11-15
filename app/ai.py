@@ -2,15 +2,12 @@
 from __future__ import annotations
 
 import base64
-import ctypes
 import json
 import os
 import re
-import sys
 import threading
 import urllib.error
 import urllib.request
-from ctypes import wintypes
 from pathlib import Path
 
 from .core import Problem, now, text, validate_analysis, retrieve
@@ -18,68 +15,34 @@ from .core import Problem, now, text, validate_analysis, retrieve
 API_URL = "https://api.openai.com/v1/chat/completions"
 
 
-def protect_windows(value, decrypt=False):
-    class Blob(ctypes.Structure):
-        _fields_ = [("size", wintypes.DWORD), ("data", ctypes.POINTER(ctypes.c_ubyte))]
-    buffer = ctypes.create_string_buffer(value)
-    source = Blob(len(value), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_ubyte)))
-    target = Blob()
-    if decrypt:
-        success = ctypes.windll.crypt32.CryptUnprotectData(ctypes.byref(source), None, None, None, None, 1, ctypes.byref(target))
-    else:
-        success = ctypes.windll.crypt32.CryptProtectData(ctypes.byref(source), "Campus Inbox API Key", None, None, None, 1, ctypes.byref(target))
-    if not success:
-        raise Problem("Windows 密钥保护失败，请改用仅本次会话或环境变量")
-    try:
-        return ctypes.string_at(target.data, target.size)
-    finally:
-        ctypes.windll.kernel32.LocalFree(target.data)
-
-
 class AI:
     def __init__(self, directory, transport=None):
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
-        self.path = self.directory / "ai-settings.json"
-        self.key = os.environ.get("OPENAI_API_KEY", "")
-        self.model = os.environ.get("OPENAI_MODEL", "gpt-4.1-mini")
-        self.persisted = False
+        config = {}
+        path = self.directory / "server.env"
+        if path.exists():
+            for line in path.read_text("utf-8-sig").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                key, separator, value = line.partition("=")
+                if not separator or key.strip() not in ("OPENAI_API_KEY", "OPENAI_MODEL"):
+                    raise Problem("后端配置 server.env 格式不正确，请由维护者检查")
+                value = value.strip()
+                if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '\"'):
+                    value = value[1:-1]
+                config[key.strip()] = value
+        self.key = os.environ.get("OPENAI_API_KEY", config.get("OPENAI_API_KEY", ""))
+        self.model = os.environ.get("OPENAI_MODEL", config.get("OPENAI_MODEL", "gpt-4.1-mini"))
+        if not re.fullmatch(r"[A-Za-z0-9._:-]+", self.model) or any(c.isspace() for c in self.key):
+            raise Problem("后端 AI 配置格式不正确")
         self.transport = transport or self.request
         self.lock = threading.Lock()
         self.usage = {"calls": 0, "input_tokens": 0, "output_tokens": 0}
-        if self.path.exists():
-            saved = json.loads(self.path.read_text("utf-8"))
-            self.model = os.environ.get("OPENAI_MODEL") or saved.get("model", self.model)
-            if saved.get("encrypted_key") and sys.platform == "win32" and not self.key:
-                try:
-                    self.key = protect_windows(base64.b64decode(saved["encrypted_key"]), decrypt=True).decode("utf-8")
-                    self.persisted = True
-                except Problem:
-                    pass  # The file can belong to another Windows identity; UI explicitly reports no key.
 
     def status(self):
-        return {"configured": bool(self.key), "model": self.model, "provider": "OpenAI",
-                "persisted": self.persisted, "can_encrypt": sys.platform == "win32", "usage": dict(self.usage)}
-
-    def configure(self, data):
-        model = text(data.get("model", self.model), 100)
-        if not re.fullmatch(r"[A-Za-z0-9._:-]+", model):
-            raise Problem("模型名格式不正确")
-        new_key = data.get("key", "")
-        if not isinstance(new_key, str) or len(new_key) > 512 or any(c.isspace() for c in new_key):
-            raise Problem("API Key 格式不正确")
-        key = "" if data.get("clear_key") else new_key or self.key
-        payload = {"model": model}
-        persist = bool(data.get("persist_key"))
-        if persist and key:
-            if sys.platform != "win32":
-                raise Problem("当前系统请使用 OPENAI_API_KEY 环境变量或仅本次会话")
-            payload["encrypted_key"] = base64.b64encode(protect_windows(key.encode())).decode()
-        temp_path = self.path.with_suffix(".tmp")
-        temp_path.write_text(json.dumps(payload), "utf-8")
-        temp_path.replace(self.path)
-        self.key, self.model, self.persisted = key, model, bool(persist and key)
-        return self.status()
+        return {"configured": bool(self.key), "model": self.model, "provider": "OpenAI", "usage": dict(self.usage)}
 
     def request(self, payload, key):
         request = urllib.request.Request(API_URL, data=json.dumps(payload).encode("utf-8"),
@@ -99,7 +62,7 @@ class AI:
 
     def complete(self, system, user):
         if not self.key:
-            raise Problem("请先在设置中配置 OpenAI API Key", 422)
+            raise Problem("AI 服务尚未开通，请联系项目维护者", 422)
         if not self.lock.acquire(blocking=False):
             raise Problem("已有 AI 请求正在处理，请稍后再试", 429)
         try:
