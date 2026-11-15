@@ -54,7 +54,11 @@ def canonical_url(value):
     if not value:
         return ""
     value = text(value, 4096)
-    p = urlsplit(value)
+    try:
+        p = urlsplit(value)
+        p.port  # Validate malformed ports and bracketed addresses before persistence.
+    except ValueError:
+        raise Problem("链接的主机或端口格式不正确")
     if p.scheme not in ("http", "https") or not p.hostname or p.username or p.password:
         raise Problem("请输入不含用户名密码的 http/https 链接")
     query = [(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True)
@@ -156,7 +160,8 @@ def rule_analysis(content, title=""):
                 warnings.append("原文包含无效日期，请核对。")
             entities.append({"name": role, "value": match.group(0), "evidence": line[:400], "verified": True})
             if role == "截止时间":
-                tasks.append({"title": "完成报名 / 提交材料", "due_at": due, "evidence": line[:400], "verified": True})
+                task_title = "提交作品材料" if re.search(r"提交|材料", line) else "完成预约" if "预约" in line else "完成报名" if "报名" in line else "处理截止事项"
+                tasks.append({"title": task_title, "due_at": due, "evidence": line[:400], "verified": True})
         for name, pat in (("地点", r"(?:活动地点|讲座地点|地点)[：:]\s*(.+)"),
                           ("主办方", r"(?:主办单位|主办方|主办)[：:]\s*(.+)"),
                           ("报名方式", r"(?:报名方式|报名链接)[：:]\s*(.+)")):
@@ -472,7 +477,7 @@ class Store:
             if not task_title:
                 raise Problem("备份待办标题无效")
             clean_tasks.append((uuid.uuid4().hex, mapped[task["item_id"]], task_title, date_value(task.get("due_at")),
-                                minutes, int(bool(task.get("done"))), text(task.get("evidence", ""), 500), now()))
+                                minutes, int(bool(task.get("done"))), text(task.get("evidence", ""), 500), date_value(task.get("created_at")) or now()))
         with self.connect() as db:
             db.executemany("""INSERT INTO items(id,title,content,source,url,category,tags,status,starred,notes,analysis,demo,deleted,created_at,updated_at)
                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", clean)

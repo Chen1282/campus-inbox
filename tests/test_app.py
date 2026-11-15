@@ -1,5 +1,6 @@
 """Meaningful offline regression checks. No real OpenAI calls or user data."""
 import concurrent.futures
+import base64
 import copy
 import http.client
 import json
@@ -274,6 +275,18 @@ class AITests(Base):
         for data in ("data:text/html;base64,aA==", "data:image/png;base64,aA==", "https://example.com/a.png"):
             with self.assertRaises(Problem):
                 client.analyze("", image=data)
+
+    def test_poster_transcription_and_multimodal_contract(self):
+        def fake(payload, key):
+            user = payload["messages"][1]["content"]
+            self.assertIsInstance(user, list)
+            self.assertEqual(user[1]["type"], "image_url")
+            self.assertTrue(user[1]["image_url"]["url"].startswith("data:image/jpeg;base64,"))
+            return response({**analysis(), "transcription": NOTICE})
+        image = "data:image/jpeg;base64," + base64.b64encode((ROOT / "web" / "sample-poster.jpg").read_bytes()).decode()
+        result = self.client(fake).analyze("", image=image)
+        self.assertEqual(result["content"], NOTICE)
+        self.assertTrue(result["analysis"]["tasks"][0]["verified"])
 
     @unittest.skipUnless(sys.platform == "win32", "Windows DPAPI only")
     def test_dpapi_roundtrip_and_no_plaintext_storage(self):
