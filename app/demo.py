@@ -35,8 +35,9 @@ def seed(store):
         item = store.create({"title": title, "content": content, "category": cat, "source": "演示 · " + source,
                              "tags": [cat, "校园生活"] if cat != "其他" else ["通知更新"], "analysis": analysis, "demo": True})
         if days is not None:
+            suggested = analysis["tasks"][0]
             store.create_task(item["id"], {"title": "提交作品材料" if index == 3 else "完成报名 / 预约",
-                              "due_at": dt(days, 23 if index == 3 else 18).isoformat(), "evidence": "演示任务，时间以本机日期为基准"})
+                              "due_at": suggested["due_at"], "evidence": suggested["evidence"]})
         if index in (0, 1):
             store.update(item["id"], {"revision": item["revision"], "starred": True})
         if index == 5:

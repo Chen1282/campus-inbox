@@ -6,6 +6,7 @@ import json
 import re
 import sqlite3
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
@@ -181,6 +182,8 @@ def validate_analysis(data, content, model):
               "provider": "openai", "model": model, "created_at": now()}
     if not result["summary"]:
         raise Problem("AI 未返回有效摘要，请重试", 502)
+    if not isinstance(data.get("tags", []), list):
+        raise Problem("AI 返回的标签格式不正确", 502)
     for tag in data.get("tags", [])[:8]:
         if isinstance(tag, str) and tag.strip():
             result["tags"].append(tag.strip()[:24])
@@ -204,6 +207,16 @@ def validate_analysis(data, content, model):
                 if row.get("due_at"):
                     try:
                         due = date_value(row["due_at"]) if verified else None
+                        if due:
+                            actual = datetime.fromisoformat(due)
+                            explicit = re.search(r"(20\d{2})[年/.-](\d{1,2})[月/.-](\d{1,2})日?(?:[^\d\n]{0,8}(\d{1,2})[:：](\d{2}))?", evidence)
+                            parts = tuple(map(int, explicit.groups())) if explicit and explicit[4] is not None else ()
+                            if parts != (actual.year, actual.month, actual.day, actual.hour, actual.minute):
+                                due = None
+                                result["warnings"].append("提取时间未能与依据中的完整日期和时刻对应，已清除，请手动确认。")
+                            if re.search(r"报名|提交|预约", str(row.get("title", ""))) and re.search(r"活动时间|讲座时间|开始时间|集合时间", evidence) and not re.search(r"截止|截至|报名|提交|预约", evidence):
+                                due = None
+                                result["warnings"].append("活动开始时间不能作为报名或提交截止时间，已清除该候选时间。")
                     except Problem:
                         result["warnings"].append("AI 返回的日期无效，已移除，请手动设置。")
                 result[kind].append({"title": text(row.get("title", ""), 180), "due_at": due,
@@ -247,11 +260,16 @@ class Store:
                 END;
             """)
 
+    @contextmanager
     def connect(self):
         db = sqlite3.connect(self.path, timeout=15)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
-        return db
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
 
     @staticmethod
     def unpack(row):
@@ -272,7 +290,7 @@ class Store:
                 sql += " AND id IN (SELECT id FROM search WHERE instr(lower(body),lower(?))>0)"
                 args.append(token)
         with self.connect() as db:
-            return [self.unpack(r) for r in db.execute(sql + " ORDER BY created_at DESC,id", args)]
+            return [self.unpack(r) for r in db.execute(sql + " ORDER BY created_at DESC,rowid DESC", args)]
 
     def get(self, item_id):
         with self.connect() as db:
@@ -353,13 +371,15 @@ class Store:
                         raise Problem("状态格式不正确")
                     values[key] = int(data[key])
             if "analysis" in data:
-                if not isinstance(data["analysis"], dict) or len(json.dumps(data["analysis"])) > 30000:
+                if data["analysis"] is not None and (not isinstance(data["analysis"], dict) or len(json.dumps(data["analysis"])) > 30000):
                     raise Problem("分析格式不正确")
-                values["analysis"] = json.dumps(data["analysis"], ensure_ascii=False)
+                values["analysis"] = json.dumps(data["analysis"], ensure_ascii=False) if data["analysis"] is not None else None
             if values:
                 values["updated_at"] = now()
                 clauses = ",".join(f"{k}=?" for k in values)
-                db.execute(f"UPDATE items SET {clauses},revision=revision+1 WHERE id=?", [*values.values(), item_id])
+                changed = db.execute(f"UPDATE items SET {clauses},revision=revision+1 WHERE id=? AND revision=?", [*values.values(), item_id, old["revision"]])
+                if changed.rowcount != 1:
+                    raise Problem("资料已在另一页面修改，请刷新后再保存", 409)
         return self.get(item_id)
 
     def tasks(self):
@@ -380,8 +400,11 @@ class Store:
             raise Problem("提醒提前量应为 0–43200 分钟")
         task_id = uuid.uuid4().hex
         with self.connect() as db:
-            db.execute("INSERT INTO tasks(id,item_id,title,due_at,remind_minutes,evidence,created_at) VALUES(?,?,?,?,?,?,?)",
-                       (task_id, item_id, title, due, minutes, text(data.get("evidence", ""), 500), now()))
+            inserted = db.execute("""INSERT INTO tasks(id,item_id,title,due_at,remind_minutes,evidence,created_at)
+                SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM tasks WHERE item_id=? AND title=? AND due_at IS ?)""",
+                (task_id, item_id, title, due, minutes, text(data.get("evidence", ""), 500), now(), item_id, title, due))
+            if inserted.rowcount != 1:
+                raise Problem("相同待办已存在，可在上方编辑或重新打开", 409)
         return next(t for t in self.tasks() if t["id"] == task_id)
 
     def update_task(self, task_id, data):
@@ -403,14 +426,16 @@ class Store:
                 if not values["title"]:
                     raise Problem("待办标题不能为空")
             if values:
-                db.execute("UPDATE tasks SET " + ",".join(f"{k}=?" for k in values) + ",revision=revision+1 WHERE id=?", [*values.values(), task_id])
+                changed = db.execute("UPDATE tasks SET " + ",".join(f"{k}=?" for k in values) + ",revision=revision+1 WHERE id=? AND revision=?", [*values.values(), task_id, old["revision"]])
+                if changed.rowcount != 1:
+                    raise Problem("待办已变更，请刷新后再试", 409)
         return {"ok": True}
 
     def export(self):
         with self.connect() as db:
             tasks = [dict(r) for r in db.execute("SELECT * FROM tasks")]
         return {"format": "campus-inbox", "version": 1, "exported_at": now(),
-                "items": self.items() + self.items(deleted=True), "tasks": tasks}
+                    "items": self.items() + self.items(deleted=True), "tasks": tasks}
 
     def restore(self, data):
         if not isinstance(data, dict) or data.get("format") != "campus-inbox" or data.get("version") != 1:

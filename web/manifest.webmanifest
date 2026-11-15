@@ -1,0 +1,1 @@
+{"name":"拾页 Campus · 校园信息收件箱","short_name":"拾页","start_url":"/","display":"standalone","background_color":"#f6f8fa","theme_color":"#177d72","lang":"zh-CN","icons":[{"src":"/icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any"}],"share_target":{"action":"/","method":"GET","params":{"title":"share_title","text":"share_text","url":"share_url"}}}

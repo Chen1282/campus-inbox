@@ -1,0 +1,376 @@
+"""Meaningful offline regression checks. No real OpenAI calls or user data."""
+import concurrent.futures
+import copy
+import http.client
+import json
+import socket
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app.core import Store, Problem, rule_analysis, validate_analysis, read_html, calendar, date_value, canonical_url
+from app.ai import AI, protect_windows
+from app.demo import seed
+from app.network import resolve_public, feed
+from server import CampusServer
+
+ROOT = Path(__file__).resolve().parents[1]
+TEMP = ROOT / "artifacts" / "test-temp"
+TEMP.mkdir(parents=True, exist_ok=True)
+NOTICE = "校园编程比赛\n报名截止：2026年12月05日 17:00\n活动时间：2026年12月06日 14:00\n地点：图书馆\n需要代码仓库、开发文档和演示视频。"
+
+
+def response(value):
+    return {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(value, ensure_ascii=False)}}],
+            "usage": {"prompt_tokens": 50, "completion_tokens": 30}}
+
+
+def analysis():
+    return {"title": "校园编程比赛", "summary": "准备材料并报名。", "category": "比赛", "tags": ["编程"],
+            "entities": [{"name": "地点", "value": "图书馆", "evidence": "地点：图书馆"}],
+            "tasks": [{"title": "完成报名", "due_at": "2026-12-05T17:00:00+08:00", "evidence": "报名截止：2026年12月05日 17:00"}], "warnings": []}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(dir=TEMP)
+        self.path = Path(self.temp.name)
+        self.store = Store(self.path / "test.sqlite3")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def item(self, **extra):
+        return self.store.create({"title": "校园编程比赛", "content": NOTICE, "category": "比赛", **extra})
+
+
+class PersistenceTests(Base):
+    def test_real_persistence_and_full_lifecycle(self):
+        item = self.item(tags=["编程"])
+        item = self.store.update(item["id"], {"revision": 1, "notes": "准备演示", "starred": True, "status": "processed"})
+        reopened = Store(self.path / "test.sqlite3")
+        self.assertEqual(reopened.get(item["id"])["notes"], "准备演示")
+        self.assertTrue(reopened.get(item["id"])["starred"])
+        reopened.update(item["id"], {"revision": item["revision"], "status": "archived"})
+        self.assertEqual(reopened.get(item["id"])["status"], "archived")
+
+    def test_chinese_short_and_trigram_search(self):
+        item = self.item()
+        for query in ("校", "报名", "代码仓库", "代码仓库 演示视频", '"'):
+            results = self.store.items(query)
+            self.assertEqual(len(results), 0 if query == '"' else 1)
+        self.store.update(item["id"], {"revision": 1, "notes": "特别备注ABC"})
+        self.assertEqual(len(self.store.items("备注abc")), 1)
+        self.assertEqual(self.store.items("报名 不存在"), [])
+
+    def test_search_updated_content_and_analysis(self):
+        item = self.item(analysis=analysis())
+        self.assertEqual(len(self.store.items("准备材料")), 1)
+        self.store.update(item["id"], {"revision": 1, "content": "完全不同的内容", "analysis": None})
+        self.assertEqual(self.store.items("代码仓库"), [])
+        self.assertEqual(self.store.items("准备材料"), [])
+
+    def test_duplicate_url_and_exact_body(self):
+        item = self.item(url="https://example.com/event?utm_source=x&id=1#top")
+        self.assertEqual(canonical_url(item["url"]), "https://example.com/event?id=1")
+        self.assertEqual(self.store.duplicates(NOTICE)[0]["reason"], "相同正文")
+        self.assertEqual(self.store.duplicates("不同内容", "https://example.com/event?id=1&utm_medium=y")[0]["reason"], "相同链接")
+        self.assertFalse(self.store.duplicates(NOTICE, exclude=item["id"]))
+        self.assertFalse(self.store.duplicates("报名"))
+
+    def test_optimistic_concurrent_writes(self):
+        item = self.item()
+        def write(label):
+            try:
+                self.store.update(item["id"], {"revision": 1, "notes": label})
+                return 200
+            except Problem as e:
+                return e.status
+        # Simultaneous writers must not both claim success at the same revision.
+        with concurrent.futures.ThreadPoolExecutor(2) as executor:
+            results = list(executor.map(write, ["one", "two"]))
+        self.assertEqual(sorted(results), [200, 409])
+
+    def test_trash_preserves_tasks_and_restore(self):
+        item = self.item()
+        task = self.store.create_task(item["id"], {"title": "报名", "due_at": "2026-12-05T17:00:00+08:00"})
+        item = self.store.update(item["id"], {"revision": 1, "deleted": True})
+        self.assertFalse(self.store.items())
+        self.assertFalse(self.store.tasks())
+        self.assertEqual(len(self.store.export()["tasks"]), 1)
+        self.store.update(item["id"], {"revision": item["revision"], "deleted": False})
+        self.assertEqual(self.store.tasks()[0]["id"], task["id"])
+
+    def test_atomic_append_restore_and_no_secret(self):
+        item = self.item(notes="")
+        self.store.create_task(item["id"], {"title": "报名"})
+        backup = self.store.export()
+        restored = Store(self.path / "restored.sqlite3")
+        restored.restore(backup)
+        self.assertNotEqual(restored.items()[0]["id"], item["id"])
+        self.assertEqual(len(restored.tasks()), 1)
+        restored.restore(backup)
+        self.assertEqual(len(restored.items()), 2)
+        broken = copy.deepcopy(backup)
+        broken["tasks"][0]["item_id"] = "not-found"
+        with self.assertRaises(Problem):
+            restored.restore(broken)
+        self.assertEqual(len(restored.items()), 2)
+        self.assertNotIn("key", backup)
+
+    def test_task_revision_date_and_status_validation(self):
+        item = self.item()
+        for invalid in ("2026-12-05T12:00", "2026-02-30T00:00:00+08:00", "tomorrow"):
+            with self.assertRaises(Problem):
+                self.store.create_task(item["id"], {"title": "报名", "due_at": invalid})
+        task = self.store.create_task(item["id"], {"title": "报名"})
+        self.store.update_task(task["id"], {"revision": 1, "done": True})
+        with self.assertRaises(Problem):
+            self.store.update_task(task["id"], {"revision": 1, "done": False})
+        with self.assertRaises(Problem):
+            self.store.update(item["id"], {"revision": 1, "status": "unknown"})
+
+    def test_identical_task_not_added_twice(self):
+        item = self.item()
+        task = {"title": "确认后报名", "due_at": "2026-12-05T17:00:00+08:00"}
+        self.store.create_task(item["id"], task)
+        with self.assertRaises(Problem) as context:
+            self.store.create_task(item["id"], task)
+        self.assertEqual(context.exception.status, 409)
+        self.assertEqual(len(self.store.tasks()), 1)
+
+    def test_calendar_utc_escaping_and_utf8_folding(self):
+        item = self.item()
+        self.store.create_task(item["id"], {"title": "很长的中文日历事项" * 12 + ";,\\\n", "due_at": "2026-12-05T17:00:00+08:00"})
+        self.store.create_task(item["id"], {"title": "无时间，不应导出"})
+        ics = calendar(self.store.tasks())
+        self.assertIn("DTSTART:20261205T090000Z", ics)
+        self.assertIn("TRIGGER:-PT1440M", ics)
+        self.assertNotIn("无时间", ics)
+        self.assertTrue(all(len(line.encode("utf-8")) <= 75 for line in ics.split("\r\n")))
+        self.assertEqual(ics.count("BEGIN:VEVENT"), 1)
+
+    def test_demo_due_times_match_original_and_idempotent(self):
+        self.assertEqual(seed(self.store)["added"], 8)
+        self.assertEqual(seed(self.store)["added"], 0)
+        self.assertTrue(all(item["demo"] for item in self.store.items()))
+        for task in self.store.tasks():
+            item = self.store.get(task["item_id"])
+            self.assertEqual(task["due_at"], date_value(item["analysis"]["tasks"][0]["due_at"]))
+            self.assertIn(task["evidence"], item["content"])
+
+
+class ExtractionTests(unittest.TestCase):
+    def test_reader_removes_executable_markup(self):
+        result = read_html('<title>校园通知</title><script>alert(1)</script><nav>菜单</nav><article><h1>通知</h1><p>报名材料 &amp; 时间</p><iframe>隐藏</iframe></article>')
+        self.assertEqual(result["title"], "校园通知")
+        self.assertIn("报名材料 & 时间", result["content"])
+        self.assertNotIn("alert", result["content"])
+        self.assertNotIn("菜单", result["content"])
+        self.assertNotIn("隐藏", result["content"])
+
+    def test_rule_distinguishes_event_and_deadline(self):
+        result = rule_analysis(NOTICE)
+        self.assertEqual(result["category"], "比赛")
+        self.assertEqual(len(result["tasks"]), 1)
+        self.assertEqual(result["tasks"][0]["due_at"], "2026-12-05T17:00:00+08:00")
+
+    def test_missing_year_relative_and_missing_time(self):
+        for content in ("报名截止：12月5日，下周提交", "报名截止：明天", "报名截止：2026年12月5日"):
+            result = rule_analysis(content)
+            self.assertTrue(result["warnings"])
+            self.assertTrue(all(not t["due_at"] for t in result["tasks"]))
+
+    def test_invalid_calendar_date_not_accepted(self):
+        result = rule_analysis("报名截止：2026年2月30日 12:00")
+        self.assertIsNone(result["tasks"][0]["due_at"])
+        self.assertTrue(result["warnings"])
+
+    def test_ai_evidence_and_guessed_date_rejected(self):
+        data = analysis()
+        valid = validate_analysis(data, NOTICE, "test-model")
+        self.assertTrue(valid["entities"][0]["verified"])
+        self.assertEqual(valid["tasks"][0]["due_at"], "2026-12-05T17:00:00+08:00")
+        data["tasks"][0]["due_at"] = "2026-12-06T17:00:00+08:00"
+        self.assertIsNone(validate_analysis(data, NOTICE, "test")["tasks"][0]["due_at"])
+        data["tasks"][0]["evidence"] = "报名截止：12月05日 17:00"
+        self.assertIsNone(validate_analysis(data, "报名截止：12月05日 17:00", "test")["tasks"][0]["due_at"])
+        data["entities"][0]["evidence"] = "原文不存在的地点"
+        self.assertFalse(validate_analysis(data, NOTICE, "test")["entities"][0]["verified"])
+
+    def test_event_not_misused_as_registration_deadline(self):
+        data = analysis()
+        data["tasks"][0] = {"title": "完成报名", "due_at": "2026-12-06T14:00:00+08:00", "evidence": "活动时间：2026年12月06日 14:00"}
+        self.assertIsNone(validate_analysis(data, NOTICE, "test")["tasks"][0]["due_at"])
+
+
+class AITests(Base):
+    def client(self, transport):
+        client = AI(self.path / "ai", transport=transport)
+        client.key = "sk-fixture-not-a-real-key"
+        return client
+
+    def test_contract_and_usage_without_network(self):
+        captured = []
+        def fake(payload, key):
+            captured.append(payload)
+            return response(analysis())
+        client = self.client(fake)
+        result = client.analyze(NOTICE)
+        self.assertEqual(result["analysis"]["provider"], "openai")
+        self.assertEqual(captured[0]["response_format"], {"type": "json_object"})
+        self.assertFalse(captured[0]["store"])
+        self.assertEqual(client.status()["usage"]["calls"], 1)
+        self.assertNotIn(client.key, json.dumps(client.status()))
+
+    def test_unconfigured_is_explicit_not_fake_success(self):
+        client = self.client(lambda *_: self.fail("should not call transport"))
+        client.key = ""
+        with self.assertRaises(Problem) as context:
+            client.analyze(NOTICE)
+        self.assertEqual(context.exception.status, 422)
+
+    def test_bad_json_truncation_and_refusal(self):
+        for reply in ({"choices": []}, {"choices": [{"message": {"content": "not JSON"}}]},
+                      {"choices": [{"finish_reason": "length", "message": {"content": "{}"}}]},
+                      {"choices": [{"message": {"refusal": "no"}}]}):
+            client = self.client(lambda *_: reply)
+            with self.assertRaises(Problem):
+                client.analyze(NOTICE)
+            self.assertFalse(client.lock.locked())
+
+    def test_concurrent_ai_is_bounded(self):
+        client = self.client(lambda *_: response(analysis()))
+        client.lock.acquire()
+        with self.assertRaises(Problem) as context:
+            client.analyze(NOTICE)
+        self.assertEqual(context.exception.status, 429)
+        client.lock.release()
+
+    def test_ask_citations_verified_and_notes_excluded(self):
+        item = self.item()
+        self.store.update(item["id"], {"revision": 1, "notes": "PRIVATE-NOTE"})
+        def fake(payload, key):
+            self.assertNotIn("PRIVATE-NOTE", json.dumps(payload))
+            return response({"answer": "需要代码仓库、开发文档和演示视频。[1]", "citations": [item["id"]]})
+        result = self.client(fake).ask("编程比赛提交什么材料", self.store.items())
+        self.assertEqual(result["citations"][0]["id"], item["id"])
+        forged = self.client(lambda *_: response({"answer": "伪造来源[1]", "citations": ["unknown-id"]}))
+        with self.assertRaises(Problem):
+            forged.ask("编程比赛", self.store.items())
+
+    def test_no_retrieval_no_model_call(self):
+        client = self.client(lambda *_: self.fail("irrelevant retrieval must not send content"))
+        result = client.ask("量子计算论文", [])
+        self.assertEqual(result["scope"], 0)
+        self.assertEqual(result["citations"], [])
+
+    def test_poster_size_and_type_guard(self):
+        client = self.client(lambda *_: self.fail("invalid image must not be sent"))
+        for data in ("data:text/html;base64,aA==", "data:image/png;base64,aA==", "https://example.com/a.png"):
+            with self.assertRaises(Problem):
+                client.analyze("", image=data)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows DPAPI only")
+    def test_dpapi_roundtrip_and_no_plaintext_storage(self):
+        original = b"sk-fixture-local-only"
+        self.assertEqual(protect_windows(protect_windows(original), decrypt=True), original)
+        client = self.client(lambda *_: response({"ok": True}))
+        client.configure({"key": original.decode(), "model": "gpt-4.1-mini", "persist_key": True})
+        self.assertNotIn(original.decode(), client.path.read_text())
+        reopened = AI(self.path / "ai")
+        self.assertEqual(reopened.key, original.decode())
+        client.configure({"clear_key": True})
+        self.assertNotIn("encrypted_key", client.path.read_text())
+
+
+class NetworkTests(unittest.TestCase):
+    def test_ssrf_rejects_private_mixed_and_metadata(self):
+        for address in ("127.0.0.1", "10.0.0.1", "169.254.169.254", "::1", "192.168.1.1"):
+            with patch("app.network.socket.getaddrinfo", return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 80))]):
+                with self.assertRaises(Problem):
+                    resolve_public("http://example.com")
+        with patch("app.network.socket.getaddrinfo", return_value=[(2,1,6,"",("8.8.8.8",80)),(2,1,6,"",("127.0.0.1",80))]):
+            with self.assertRaises(Problem):
+                resolve_public("http://example.com")
+        for url in ("file:///etc/passwd", "http://user:password@example.com/", "https://example.com:9000/"):
+            with self.assertRaises(Problem):
+                resolve_public(url)
+
+    def test_rss_atom_and_xml_entity_rejection(self):
+        rss = '<rss><channel><item><title>比赛</title><link>https://example.com/1</link><description>&lt;p&gt;报名通知&lt;/p&gt;</description></item></channel></rss>'
+        atom = '<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>讲座</title><link href="/2"/><summary>讲座通知</summary></entry></feed>'
+        for payload, title in ((rss, "比赛"), (atom, "讲座")):
+            with patch("app.network.download", return_value=(payload, "application/xml", "https://example.com/feed")):
+                self.assertEqual(feed("https://example.com/feed")[0]["title"], title)
+        with patch("app.network.download", return_value=('<!DOCTYPE rss [<!ENTITY x "x">]><rss/>', "application/xml", "https://example.com/feed")):
+            with self.assertRaises(Problem):
+                feed("https://example.com/feed")
+
+
+class HTTPTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.server = CampusServer(("127.0.0.1", 0), self.path / "http")
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+        super().tearDown()
+
+    def request(self, path, body=None, auth=True, headers=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
+        values = {"Authorization": "Bearer " + self.server.token} if auth else {}
+        if body is not None:
+            values["Content-Type"] = "application/json"
+        values.update(headers or {})
+        connection.request("POST" if body is not None else "GET", path, body=json.dumps(body).encode() if body is not None else None, headers=values)
+        result = connection.getresponse()
+        raw = result.read()
+        code, returned = result.status, dict(result.getheaders())
+        connection.close()
+        return code, raw, returned
+
+    def test_auth_bootstrap_host_and_origin(self):
+        self.assertEqual(self.request("/api/items", auth=False)[0], 401)
+        code, _, headers = self.request("/", auth=False)
+        self.assertEqual(code, 200)
+        self.assertIn("HttpOnly", headers["Set-Cookie"])
+        self.assertIn("SameSite=Strict", headers["Set-Cookie"])
+        self.assertEqual(self.request("/api/items", headers={"Host": "evil.example"})[0], 403)
+        self.assertEqual(self.request("/api/demo", {}, headers={"Origin": "https://evil.example"})[0], 403)
+        self.assertEqual(self.request("/api/items", headers={"Sec-Fetch-Site": "cross-site"})[0], 403)
+        self.assertEqual(self.request("/%2e%2e/server.py")[0], 404)
+
+    def test_http_create_duplicate_task_and_export(self):
+        payload = {"title": "测试比赛", "content": NOTICE, "category": "比赛"}
+        code, raw, _ = self.request("/api/items", payload)
+        self.assertEqual(code, 201)
+        item = json.loads(raw)
+        self.assertEqual(self.request("/api/items", payload)[0], 409)
+        self.assertEqual(self.request("/api/items/" + item["id"] + "/tasks", {"title": "报名", "due_at": "2026-12-05T17:00:00+08:00"})[0], 201)
+        code, data, headers = self.request("/api/calendar")
+        self.assertEqual(code, 200)
+        self.assertIn(b"BEGIN:VEVENT", data)
+        self.assertIn("attachment", headers["Content-Disposition"])
+        backup = json.loads(self.request("/api/export")[1])
+        self.assertEqual(len(backup["tasks"]), 1)
+        self.assertNotIn(self.server.token, json.dumps(backup))
+
+    def test_ai_unconfigured_and_malformed_input(self):
+        self.server.ai.key = ""
+        self.assertEqual(self.request("/api/analyze", {"content": NOTICE})[0], 422)
+        self.assertEqual(self.request("/api/items", [1, 2])[0], 400)
+        self.assertEqual(self.request("/api/items", {"title": "", "content": ""})[0], 400)
+        self.assertEqual(self.request("/api/login", {"token": "wrong"}, auth=False)[0], 401)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
