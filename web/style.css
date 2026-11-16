@@ -1626,7 +1626,7 @@ dialog::backdrop {
   text-decoration:underline;
   white-space:nowrap
 }
-#toasts {
+#toasts, .dialog-toasts {
   position:fixed;
   bottom:25px;
   left:50%;

@@ -57,7 +57,11 @@ function toast(message, type='', undo=null) {
   const node=document.createElement('div'); node.className='toast '+type;
   const span=document.createElement('span'); span.textContent=message; node.append(span);
   if (undo) { const b=document.createElement('button');b.textContent='撤销';b.onclick=async()=>{try{await undo();node.remove();}catch(e){toast(e.message,'error');}};node.append(b); }
-  $('#toasts').append(node);setTimeout(()=>node.remove(),undo?10000:6500);
+  // A modal dialog occupies the browser's top layer; body toasts sit behind it.
+  const dialog=modal.open?modal:reader.open?reader:null;
+  let host=dialog?$('.dialog-toasts',dialog):$('#toasts');
+  if(!host){host=document.createElement('div');host.className='dialog-toasts';host.setAttribute('role','status');host.setAttribute('aria-live','polite');dialog.append(host);}
+  host.append(node);setTimeout(()=>{node.remove();if(dialog&&!host.children.length)host.remove();},undo?10000:6500);
 }
 function dateShort(value, withTime=true) {
   if(!value)return '未设时间'; const d=new Date(value);if(!Number.isFinite(+d))return '时间待核对';
@@ -291,6 +295,7 @@ document.addEventListener('change',event=>{if(event.target.matches('[data-select
 document.addEventListener('submit',async event=>{
   const form=event.target.closest('[data-form]');if(!form)return;event.preventDefault();const button=$('button[type="submit"]',form);if(button.disabled)return;button.disabled=true;const old=button.innerHTML;button.innerHTML='<span class="spinner"></span> 请稍候…';
   const formOwner=state.user?.id;const askControls=form.dataset.form==='ask'?$$('textarea,.ask-suggestions button',modal):[];askControls.forEach(el=>el.disabled=true);
+  $('.form-error',form)?.remove();
   try{
     const data=Object.fromEntries(new FormData(form)),id=form.dataset.id;if(form.dataset.form==='ask')data.question=form.elements.question.value;
     switch(form.dataset.form){
@@ -302,7 +307,7 @@ document.addEventListener('submit',async event=>{
       case'ask':{const result=await api('/api/ask',{question:data.question});if(state.user?.id!==formOwner)break;state.ask=result;state.askQuestion=data.question;if(form.isConnected&&modal.open)renderAsk(data.question);else toast('问答已完成，重新打开资料问答可查看结果');break;}
       case'login':case'register':await api('/api/auth/'+form.dataset.form,{account:data.account,password:data.password,name:data.name||''});$('#app').innerHTML='';await initialize();break;
     }
-  }catch(e){toast(e.message,'error');if(e.status===409)await load();}finally{askControls.forEach(el=>{if(el.isConnected)el.disabled=false;});if(button.isConnected){button.disabled=false;button.innerHTML=old;}}
+  }catch(e){toast(e.message,'error');if(form.isConnected){const error=document.createElement('div');error.className='inline-error form-error';error.setAttribute('role','alert');error.textContent=e.message;button.before(error);error.scrollIntoView({block:'nearest'});}if(e.status===409)await load();}finally{askControls.forEach(el=>{if(el.isConnected)el.disabled=false;});if(button.isConnected){button.disabled=false;button.innerHTML=old;}}
 });
 reader.addEventListener('cancel',()=>rememberNotes());
 modal.addEventListener('cancel',()=>collectCapture());
