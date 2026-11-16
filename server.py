@@ -232,6 +232,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(store.create_task(parts[2], data), 201)
         elif len(parts) == 3 and parts[:2] == ["api", "tasks"]:
             self.send(store.update_task(parts[2], data))
+        elif len(parts) == 4 and parts[:2] == ["api", "tasks"] and parts[3] == "apply-deadline":
+            self.send(store.apply_task_deadline(parts[2], data))
         elif path == "/api/duplicates":
             self.send({"duplicates": store.duplicates(text(data.get("content", "")), data.get("url", ""), data.get("exclude", ""))})
         elif path == "/api/rules":

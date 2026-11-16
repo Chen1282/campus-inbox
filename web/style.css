@@ -1440,6 +1440,27 @@ dialog::backdrop {
   font-size:11px;
   padding:8px 11px
 }
+.deadline-change {
+  margin:16px 0;
+  padding:18px;
+  background:#f3f8f5;
+  border:1px solid #cbded4;
+  border-radius:12px
+}
+.deadline-change h3 {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  margin:0 0 12px;
+  color:var(--teal);
+  font-size:15px
+}
+.deadline-task-title {font-weight:600;overflow-wrap:anywhere}
+.deadline-comparison {display:grid;gap:12px;margin:18px 0}
+.deadline-comparison div {display:flex;flex-wrap:wrap;gap:6px 20px}
+.deadline-comparison dt {min-width:90px;color:var(--muted)}
+.deadline-comparison dd {margin:0;font-weight:600}
+.proposal-linked {margin:14px 0}
 .reader-source {
   font-size:11px;
   margin:10px 0;

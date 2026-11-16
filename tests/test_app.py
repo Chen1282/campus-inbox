@@ -363,6 +363,86 @@ class NetworkTests(unittest.TestCase):
                 feed("https://example.com/feed")
 
 
+class DeadlineProposalTests(Base):
+    def prepared(self):
+        content = NOTICE.replace("12月05日", "12月08日")
+        raw = analysis()
+        raw["tasks"][0].update(due_at="2026-12-08T17:00:00+08:00", evidence="报名截止：2026年12月08日 17:00")
+        item = self.item(content=content, analysis=validate_analysis(raw, content, "fixture"))
+        task = self.store.create_task(item["id"], {"title": "我自己的报名事项", "due_at": "2026-12-05T17:00:00+08:00", "remind_minutes": 60})
+        return item, task, {"confirmed": True, "item_revision": item["revision"], "task_revision": task["revision"], "proposal_index": 0}
+
+    def test_confirm_updates_original_and_preserves_user_choices(self):
+        item, task, payload = self.prepared()
+        self.store.update_task(task["id"], {"revision": task["revision"], "done": True})
+        payload["task_revision"] += 1
+        self.store.create_task(item["id"], {"title": "提交材料", "due_at": "2026-12-10T22:00:00+08:00"})
+        self.store.apply_task_deadline(task["id"], {**payload, "due_at": "2099-01-01T00:00:00+08:00"})
+        tasks = Store(self.path / "test.sqlite3").tasks()
+        updated = next(t for t in tasks if t["id"] == task["id"])
+        self.assertEqual(len(tasks), 2)
+        for key in ("id", "title", "created_at", "remind_minutes"):
+            self.assertEqual(updated[key], task[key])
+        self.assertTrue(updated["done"])
+        self.assertEqual(updated["due_at"], "2026-12-08T17:00:00+08:00")
+        self.assertEqual(updated["evidence"], "报名截止：2026年12月08日 17:00")
+        self.assertEqual(updated["revision"], task["revision"] + 2)
+
+    def test_confirmation_and_proposal_bounds(self):
+        _, task, payload = self.prepared()
+        for changes in ({"confirmed": False}, {"confirmed": "true"}, {"proposal_index": -1}, {"proposal_index": True}, {"proposal_index": 30}):
+            with self.subTest(changes=changes), self.assertRaises(Problem):
+                self.store.apply_task_deadline(task["id"], {**payload, **changes})
+        self.assertEqual(self.store.tasks()[0]["due_at"], task["due_at"])
+
+    def test_source_or_task_revision_change_blocks_stale_confirmation(self):
+        item, task, payload = self.prepared()
+        item = self.store.update(item["id"], {"revision": item["revision"], "content": "报名安排已取消"})
+        with self.assertRaises(Problem) as error:
+            self.store.apply_task_deadline(task["id"], payload)
+        self.assertEqual(error.exception.status, 409)
+        payload["item_revision"] = item["revision"]
+        with self.assertRaises(Problem):
+            self.store.apply_task_deadline(task["id"], payload)
+        self.assertEqual(self.store.tasks()[0]["due_at"], task["due_at"])
+
+    def test_rechecks_evidence_and_full_time_in_current_original(self):
+        item, task, payload = self.prepared()
+        original = self.store.get(item["id"])["analysis"]
+        for changes in ({"evidence": "报名截止：12月08日 17:00"}, {"due_at": "2026-12-09T17:00:00+08:00"}, {"due_at": None}, {"evidence": "未出现在原文的依据"}):
+            bad = copy.deepcopy(original)
+            bad["tasks"][0].update(changes, verified=True)
+            item = self.store.update(item["id"], {"revision": item["revision"], "analysis": bad})
+            payload["item_revision"] = item["revision"]
+            with self.subTest(changes=changes), self.assertRaises(Problem):
+                self.store.apply_task_deadline(task["id"], payload)
+            self.assertEqual(self.store.tasks()[0]["due_at"], task["due_at"])
+
+    def test_deleted_source_and_duplicate_target_are_rejected(self):
+        item, task, payload = self.prepared()
+        self.store.create_task(item["id"], {"title": task["title"], "due_at": "2026-12-08T17:00:00+08:00"})
+        with self.assertRaises(Problem):
+            self.store.apply_task_deadline(task["id"], payload)
+        item = self.store.update(item["id"], {"revision": item["revision"], "deleted": True})
+        payload["item_revision"] = item["revision"]
+        with self.assertRaises(Problem):
+            self.store.apply_task_deadline(task["id"], payload)
+
+    def test_concurrent_confirmation_applies_only_once(self):
+        _, task, payload = self.prepared()
+        def apply(_):
+            try:
+                self.store.apply_task_deadline(task["id"], payload)
+                return 200
+            except Problem as error:
+                return error.status
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            self.assertEqual(sorted(pool.map(apply, range(2))), [200, 409])
+        updated = self.store.tasks()[0]
+        self.assertEqual(updated["revision"], task["revision"] + 1)
+        self.assertEqual(len(self.store.tasks()), 1)
+
+
 class HTTPTests(Base):
     def setUp(self):
         super().setUp()
@@ -426,6 +506,27 @@ class HTTPTests(Base):
         self.assertEqual(self.request("/api/items", [1, 2])[0], 400)
         self.assertEqual(self.request("/api/items", {"title": "", "content": ""})[0], 400)
         self.assertEqual(self.request("/api/auth/login", {"account":"test-owner", "password":"wrong"}, auth=False)[0], 401)
+
+    def test_apply_deadline_endpoint_and_account_isolation(self):
+        content = NOTICE.replace("12月05日", "12月08日")
+        raw = analysis()
+        raw["tasks"][0].update(due_at="2026-12-08T17:00:00+08:00", evidence="报名截止：2026年12月08日 17:00")
+        item = json.loads(self.request("/api/items", {"title": "更新验收", "content": content, "analysis": validate_analysis(raw, content, "fixture")})[1])
+        task = json.loads(self.request("/api/items/" + item["id"] + "/tasks", {"title": "报名", "due_at": "2026-12-05T17:00:00+08:00"})[1])
+        path = "/api/tasks/" + task["id"] + "/apply-deadline"
+        payload = {"confirmed": True, "item_revision": item["revision"], "task_revision": task["revision"], "proposal_index": 0}
+        self.assertEqual(self.request(path, payload, auth=False)[0], 401)
+        other = self.server.accounts.register({"account": "deadline-other", "password": "fixture-other-123"})
+        token = self.server.accounts.new_session(other)
+        self.assertEqual(self.request(path, payload, headers={"Authorization": "Bearer " + token})[0], 404)
+        self.assertEqual(self.request(path, {**payload, "confirmed": False})[0], 400)
+        self.assertEqual(self.request(path, payload)[0], 200)
+        self.assertEqual(self.request(path, payload)[0], 409)
+        tasks = json.loads(self.request("/api/tasks")[1])["tasks"]
+        self.assertEqual(len(tasks), 1)
+        self.assertEqual(tasks[0]["id"], task["id"])
+        self.assertEqual(tasks[0]["due_at"], "2026-12-08T17:00:00+08:00")
+        self.assertIn(b"DTSTART:20261208T090000Z", self.request("/api/calendar")[1])
 
     def test_users_are_isolated_for_reads_writes_search_and_export(self):
         item = json.loads(self.request("/api/items", {"title":"Private A", "content":NOTICE})[1])

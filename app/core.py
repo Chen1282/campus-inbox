@@ -451,6 +451,44 @@ class Store:
                     raise Problem("待办已变更，请刷新后再试", 409)
         return {"ok": True}
 
+    def apply_task_deadline(self, task_id, data):
+        if data.get("confirmed") is not True:
+            raise Problem("请先核对原文并确认更新截止时间")
+        index = data.get("proposal_index")
+        if not isinstance(index, int) or isinstance(index, bool) or index < 0:
+            raise Problem("请选择有效的时间建议")
+        with self.connect() as db:
+            # Check the source and task revisions under the same write lock.
+            db.execute("BEGIN IMMEDIATE")
+            task = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if not task:
+                raise Problem("待办不存在", 404)
+            item = db.execute("SELECT * FROM items WHERE id=?", (task["item_id"],)).fetchone()
+            if item["deleted"]:
+                raise Problem("请先恢复资料，再更新时间", 409)
+            if task["revision"] != data.get("task_revision") or item["revision"] != data.get("item_revision"):
+                raise Problem("通知或待办已变更，请刷新后重新核对", 409)
+            analysis = json.loads(item["analysis"]) if item["analysis"] else None
+            if not analysis or not isinstance(analysis.get("tasks"), list) or index >= len(analysis["tasks"]):
+                raise Problem("整理建议已失效，请重新整理通知", 409)
+            # Recheck against current original text instead of trusting browser dates.
+            candidate = analysis["tasks"][index]
+            if not isinstance(candidate, dict):
+                raise Problem("时间建议无效，请手动核对修改")
+            checked = validate_analysis({**analysis, "tasks": [candidate]}, item["content"], analysis.get("model", ""))
+            proposal = checked["tasks"][0]
+            due = proposal["due_at"]
+            if not proposal["verified"] or not due:
+                raise Problem("该建议缺少能与原文核对的完整时间，请手动修改待办")
+            if due == task["due_at"]:
+                raise Problem("截止时间已经一致，无需更新", 409)
+            if db.execute("SELECT 1 FROM tasks WHERE item_id=? AND title=? AND due_at=? AND id<>?",
+                          (task["item_id"], task["title"], due, task_id)).fetchone():
+                raise Problem("已有相同事项与截止时间，请先核对现有待办", 409)
+            db.execute("UPDATE tasks SET due_at=?,evidence=?,revision=revision+1 WHERE id=?",
+                       (due, proposal["evidence"], task_id))
+        return {"ok": True, "due_at": due}
+
     def export(self):
         with self.connect() as db:
             tasks = [dict(r) for r in db.execute("SELECT * FROM tasks")]
