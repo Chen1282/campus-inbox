@@ -115,17 +115,31 @@ node tests/test_reminders.cjs
 
 完成 Git 提交后运行 `python scripts/package.py`，在 `submission/generated/` 生成源码 ZIP、保留真实提交历史的 Git bundle 及 SHA256。打包只读取已提交源码，排除运行数据和密钥。
 
-## AI 工具使用声明
+## AI 工具使用与人机协作声明
 
-开发使用 **OpenAI Codex**，参与需求整理、实现、测试、修复与文档起草。参赛者已选择题目、主场景、个人参赛方式和 OpenAI 接入方向。AI 自动生成的提交使用 `Codex AI` 作者身份，未伪装成人工提交。
+本项目采用个人参赛、人机协作开发方式。开发工具为 **OpenAI Codex**，用于需求拆解、代码生成、测试、缺陷定位、修改实现和文档起草。产品运行时另调用 **OpenAI API**，维护者在本次验收中选择 `gpt-6.1-sol`，用于通知摘要、实体与行动建议提取、海报识别和带来源的资料问答。开发辅助与产品内 AI 功能分别披露。
 
-活动要求核心设计决策与实质性修改由参赛者完成。参赛者应在理解实现的基础上完成真实审阅和实质修改，用本人身份保留 Git 提交，并在最终提交时补充具体的人机协作记录。当前 AI 辅助实现不等于已经满足全部人工参与要求。详见 [协作记录](docs/AI-COLLABORATION.md)。
+**关键决策由参赛者本人作出，AI 提供方法支撑。** 参赛者负责确定选题与使用场景、功能优先级、产品边界和改动取舍，对 AI 提供的方案作出选择与确认，并通过实际操作验收决定是否接受结果。Codex 提供方案分析、技术实现方法和问题排查依据，按参赛者确认的方向生成或修改代码、执行自动检查并整理说明。协作过程为“参赛者提出目标与约束 → AI 提供方法与方案 → 参赛者决定 → AI 辅助实施 → 参赛者验收并反馈”。
+
+以下改动直接来自本次人机协作过程，完整经过见 [AI 使用与协作记录](docs/AI-COLLABORATION.md)：
+
+| 参赛者提出的问题或确认的决定 | 实际实现与验证 | 对应提交 |
+| --- | --- | --- |
+| API 应由项目在后端统一提供，普通用户不应自行填写密钥；产品面向其他使用者，但比赛不要求公开部署。 | 增加账号与资料隔离，后端统一管理 AI 配置，移除普通用户的密钥输入。 | `2b21fdc` |
+| 待办页有全文搜索框，却搜不到通知正文。 | 将通知正文、标签、笔记等全文命中结果关联到对应待办，用户复验可搜索。 | `62df4b0` |
+| 接受“发现截止变化、对照新旧时间、确认更新原待办”的方案。 | 展示原文依据，确认后更新时间，保留名称、完成状态与提醒设置，不新增副本。 | `4fe7a0c` |
+| 需要删除多出的单条待办；新收集内容需要一键清空旧草稿。 | 增加逐条删除与短时撤销、清空草稿与新输入保护，分别验收。 | `e2afd7a`、`0b32de9` |
+| 到期提醒只在网页内显示，不使用电脑系统通知，验证后移除测试入口。 | 改为常驻页内提醒，提供“查看通知”和“知道了”；正式界面保留正常开关。 | `b01d030` |
+
+参赛者还亲自核对了文字与海报识别、缺少年份不补日期、原文未提及的费用与交通不编造、来源跳转、关闭整理窗口后恢复草稿等流程。结果与跳过范围见 [用户验收记录](docs/USER-ACCEPTANCE-2026-11-16.md)。
+
+Git 中由 AI 生成或修改的提交保留 `Codex AI` 作者身份，不把这些代码改署为参赛者手写。活动要求核心设计决策与实质性修改由参与者完成；本文按实际发生的决策、改动和验收披露贡献，参赛者负责理解核心机制、核对协作说明并完成最终提交。
 
 ## 第三方来源与许可证
 
 项目源码按 [MIT License](LICENSE) 开源。前端图标、页面插画与演示通知均在本项目中编写，无外部图片、字体、图标包、第三方 JavaScript 或 Python 运行依赖。Python 与其内置 SQLite 由运行环境提供；未把解释器复制进发布包。
 
-OpenAI API 是外部在线服务，非随项目分发的开源模型。服务规范见 [OpenAI API 文档](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)；默认模型能力参考 [GPT-4.1 mini 官方说明](https://developers.openai.com/api/docs/models/gpt-4.1-mini)。检索使用 [SQLite FTS5 trigram](https://www.sqlite.org/fts5.html)。浏览器提醒约束参考 [MDN Notifications API](https://developer.mozilla.org/en-US/docs/Web/API/Notifications_API/Using_the_Notifications_API)。这些链接为实现参考，不构成对官方代码的复制。
+OpenAI API 是外部在线服务，非随项目分发的开源模型。服务规范见 [OpenAI API 文档](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)；默认模型能力参考 [GPT-4.1 mini 官方说明](https://developers.openai.com/api/docs/models/gpt-4.1-mini)。检索使用 [SQLite FTS5 trigram](https://www.sqlite.org/fts5.html)。这些链接为实现参考，不构成对官方代码的复制。当前到期提醒为页内提示，不依赖浏览器系统通知 API。
 
 用户导入的校园通知、海报和网页内容仍归各自权利人所有；演示视频和公开仓库应使用自有、获得授权或明确可公开的资料。
 
