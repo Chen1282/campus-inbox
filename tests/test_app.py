@@ -129,6 +129,65 @@ class PersistenceTests(Base):
         self.assertEqual(len(restored.items()), 2)
         self.assertNotIn("key", backup)
 
+    def test_delete_one_task_and_undo_preserves_other_data(self):
+        item = self.item()
+        item = self.store.update(item["id"], {"revision": item["revision"], "notes": "笔记保留", "starred": True})
+        tasks = [self.store.create_task(item["id"], {"title": "报名" + str(day), "due_at": f"2026-12-{day:02d}T17:00:00+08:00", "remind_minutes": 60}) for day in (7, 8, 10)]
+        removed = tasks[0]
+        result = self.store.update_task(removed["id"], {"revision": removed["revision"], "deleted": True})
+        self.assertEqual({t["id"] for t in self.store.tasks()}, {t["id"] for t in tasks[1:]})
+        self.assertNotIn(removed["id"], calendar(self.store.tasks()))
+        self.assertEqual(len(self.store.export()["tasks"]), 2)
+        with self.assertRaises(Problem):
+            self.store.update_task(removed["id"], {"revision": result["revision"], "done": True})
+        # Restoring the parent notice must not resurrect an individually removed task.
+        item = self.store.update(item["id"], {"revision": item["revision"], "deleted": True})
+        item = self.store.update(item["id"], {"revision": item["revision"], "deleted": False})
+        reopened = Store(self.path / "test.sqlite3")
+        self.assertEqual(len(reopened.tasks()), 2)
+        reopened.update_task(removed["id"], {"revision": result["revision"], "deleted": False})
+        restored = next(t for t in reopened.tasks() if t["id"] == removed["id"])
+        self.assertEqual(len(reopened.tasks()), 3)
+        for key in ("title", "due_at", "done", "remind_minutes", "created_at", "evidence"):
+            self.assertEqual(restored[key], removed[key])
+        self.assertEqual(reopened.get(item["id"])["notes"], "笔记保留")
+        self.assertTrue(reopened.get(item["id"])["starred"])
+
+    def test_deleted_task_can_be_added_again_but_undo_cannot_duplicate(self):
+        item = self.item()
+        payload = {"title": "报名", "due_at": "2026-12-07T17:00:00+08:00"}
+        task = self.store.create_task(item["id"], payload)
+        result = self.store.update_task(task["id"], {"revision": task["revision"], "deleted": True})
+        replacement = self.store.create_task(item["id"], payload)
+        with self.assertRaises(Problem) as error:
+            self.store.update_task(task["id"], {"revision": result["revision"], "deleted": False})
+        self.assertEqual(error.exception.status, 409)
+        self.assertEqual([t["id"] for t in self.store.tasks()], [replacement["id"]])
+        with self.assertRaises(Problem):
+            self.store.update_task(replacement["id"], {"revision": replacement["revision"], "deleted": "true"})
+
+    def test_legacy_task_schema_migration_preserves_rows(self):
+        item = self.item()
+        task = self.store.create_task(item["id"], {"title": "旧版保留事项", "remind_minutes": 30})
+        with self.store.connect() as db:
+            db.executescript('''
+                ALTER TABLE tasks RENAME TO legacy_tasks;
+                CREATE TABLE tasks (
+                    id TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES items(id),
+                    title TEXT NOT NULL, due_at TEXT, remind_minutes INTEGER NOT NULL DEFAULT 1440,
+                    done INTEGER NOT NULL DEFAULT 0, evidence TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1
+                );
+                INSERT INTO tasks SELECT id,item_id,title,due_at,remind_minutes,done,evidence,created_at,revision FROM legacy_tasks;
+                DROP TABLE legacy_tasks;
+            ''')
+        reopened = Store(self.path / "test.sqlite3")
+        self.assertEqual(reopened.tasks()[0]["id"], task["id"])
+        self.assertEqual(reopened.tasks()[0]["remind_minutes"], 30)
+        self.assertEqual(reopened.tasks()[0]["deleted"], 0)
+        reopened.update_task(task["id"], {"revision": task["revision"], "deleted": True})
+        self.assertEqual(reopened.tasks(), [])
+
     def test_task_revision_date_and_status_validation(self):
         item = self.item()
         for invalid in ("2026-12-05T12:00", "2026-02-30T00:00:00+08:00", "tomorrow"):
@@ -527,6 +586,22 @@ class HTTPTests(Base):
         self.assertEqual(tasks[0]["id"], task["id"])
         self.assertEqual(tasks[0]["due_at"], "2026-12-08T17:00:00+08:00")
         self.assertIn(b"DTSTART:20261208T090000Z", self.request("/api/calendar")[1])
+
+    def test_delete_task_endpoint_isolated_and_reversible(self):
+        item = json.loads(self.request("/api/items", {"title": "单条删除验收", "content": NOTICE})[1])
+        task = json.loads(self.request("/api/items/" + item["id"] + "/tasks", {"title": "多余报名", "due_at": "2026-12-07T17:00:00+08:00"})[1])
+        path = "/api/tasks/" + task["id"]
+        payload = {"revision": task["revision"], "deleted": True}
+        other = self.server.accounts.register({"account": "delete-other", "password": "fixture-other-123"})
+        token = self.server.accounts.new_session(other)
+        self.assertEqual(self.request(path, payload, auth=False)[0], 401)
+        self.assertEqual(self.request(path, payload, headers={"Authorization": "Bearer " + token})[0], 404)
+        code, raw, _ = self.request(path, payload)
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(self.request("/api/tasks")[1])["tasks"], [])
+        self.assertEqual(self.request(path, payload)[0], 409)
+        self.assertEqual(self.request(path, {"revision": json.loads(raw)["revision"], "deleted": False})[0], 200)
+        self.assertEqual(json.loads(self.request("/api/tasks")[1])["tasks"][0]["id"], task["id"])
 
     def test_users_are_isolated_for_reads_writes_search_and_export(self):
         item = json.loads(self.request("/api/items", {"title":"Private A", "content":NOTICE})[1])

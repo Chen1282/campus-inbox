@@ -265,6 +265,7 @@ class Store:
                     id TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES items(id),
                     title TEXT NOT NULL, due_at TEXT, remind_minutes INTEGER NOT NULL DEFAULT 1440,
                     done INTEGER NOT NULL DEFAULT 0, evidence TEXT NOT NULL DEFAULT '',
+                    deleted INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1
                 );
                 CREATE INDEX IF NOT EXISTS task_item ON tasks(item_id);
@@ -277,6 +278,11 @@ class Store:
                   INSERT INTO search(id,body) VALUES(new.id, new.title||' '||new.content||' '||new.tags||' '||new.notes||' '||coalesce(new.analysis,''));
                 END;
             """)
+
+            # Existing workspaces gain recoverable per-task removal without resetting data.
+            db.execute("BEGIN IMMEDIATE")
+            if "deleted" not in {row[1] for row in db.execute("PRAGMA table_info(tasks)")}:
+                db.execute("ALTER TABLE tasks ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
 
     @contextmanager
     def connect(self):
@@ -405,7 +411,7 @@ class Store:
     def tasks(self):
         with self.connect() as db:
             return [dict(r) for r in db.execute("""SELECT t.*,i.title AS item_title,i.category,i.demo FROM tasks t
-                JOIN items i ON i.id=t.item_id WHERE i.deleted=0 ORDER BY t.done,t.due_at IS NULL,t.due_at,t.created_at""")]
+                JOIN items i ON i.id=t.item_id WHERE i.deleted=0 AND t.deleted=0 ORDER BY t.done,t.due_at IS NULL,t.due_at,t.created_at""")]
 
     def create_task(self, item_id, data):
         item = self.get(item_id)
@@ -421,7 +427,7 @@ class Store:
         task_id = uuid.uuid4().hex
         with self.connect() as db:
             inserted = db.execute("""INSERT INTO tasks(id,item_id,title,due_at,remind_minutes,evidence,created_at)
-                SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM tasks WHERE item_id=? AND title=? AND due_at IS ?)""",
+                SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM tasks WHERE item_id=? AND title=? AND due_at IS ? AND deleted=0)""",
                 (task_id, item_id, title, due, minutes, text(data.get("evidence", ""), 500), now(), item_id, title, due))
             if inserted.rowcount != 1:
                 raise Problem("相同待办已存在，可在上方编辑或重新打开", 409)
@@ -429,12 +435,22 @@ class Store:
 
     def update_task(self, task_id, data):
         with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             old = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
             if not old:
                 raise Problem("待办不存在", 404)
             if data.get("revision") != old["revision"]:
                 raise Problem("待办已变更，请刷新后再试", 409)
             values = {}
+            if old["deleted"] and data.get("deleted") is not False:
+                raise Problem("这条待办已删除", 404)
+            if "deleted" in data:
+                if not isinstance(data["deleted"], bool):
+                    raise Problem("待办删除状态不正确")
+                if old["deleted"] and db.execute("SELECT 1 FROM tasks WHERE item_id=? AND title=? AND due_at IS ? AND deleted=0 AND id<>?",
+                                                 (old["item_id"], old["title"], old["due_at"], task_id)).fetchone():
+                    raise Problem("已存在相同待办，无法重复恢复", 409)
+                values["deleted"] = int(data["deleted"])
             if "done" in data:
                 if not isinstance(data["done"], bool):
                     raise Problem("完成状态不正确")
@@ -449,7 +465,7 @@ class Store:
                 changed = db.execute("UPDATE tasks SET " + ",".join(f"{k}=?" for k in values) + ",revision=revision+1 WHERE id=? AND revision=?", [*values.values(), task_id, old["revision"]])
                 if changed.rowcount != 1:
                     raise Problem("待办已变更，请刷新后再试", 409)
-        return {"ok": True}
+        return {"ok": True, "revision": old["revision"] + bool(values)}
 
     def apply_task_deadline(self, task_id, data):
         if data.get("confirmed") is not True:
@@ -461,7 +477,7 @@ class Store:
             # Check the source and task revisions under the same write lock.
             db.execute("BEGIN IMMEDIATE")
             task = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
-            if not task:
+            if not task or task["deleted"]:
                 raise Problem("待办不存在", 404)
             item = db.execute("SELECT * FROM items WHERE id=?", (task["item_id"],)).fetchone()
             if item["deleted"]:
@@ -482,7 +498,7 @@ class Store:
                 raise Problem("该建议缺少能与原文核对的完整时间，请手动修改待办")
             if due == task["due_at"]:
                 raise Problem("截止时间已经一致，无需更新", 409)
-            if db.execute("SELECT 1 FROM tasks WHERE item_id=? AND title=? AND due_at=? AND id<>?",
+            if db.execute("SELECT 1 FROM tasks WHERE item_id=? AND title=? AND due_at=? AND id<>? AND deleted=0",
                           (task["item_id"], task["title"], due, task_id)).fetchone():
                 raise Problem("已有相同事项与截止时间，请先核对现有待办", 409)
             db.execute("UPDATE tasks SET due_at=?,evidence=?,revision=revision+1 WHERE id=?",
@@ -491,7 +507,7 @@ class Store:
 
     def export(self):
         with self.connect() as db:
-            tasks = [dict(r) for r in db.execute("SELECT * FROM tasks")]
+            tasks = [dict(r) for r in db.execute("SELECT * FROM tasks WHERE deleted=0")]
         return {"format": "campus-inbox", "version": 1, "exported_at": now(),
                     "items": self.items() + self.items(deleted=True), "tasks": tasks}
 
