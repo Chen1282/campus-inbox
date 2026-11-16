@@ -8,7 +8,7 @@
 
 ## 先运行
 
-需要 **Python 3.11 或更新版本**、支持 SQLite FTS5 trigram 的 Python 发行版，以及近期版本的 Edge / Chrome / Firefox。使用 Python 标准库运行，**不需要 npm、pip、数据库服务或前端编译**。
+需要 **Python 3.11 或更新版本**、支持 SQLite FTS5 trigram 的 Python 发行版，以及近期版本的 Edge / Chrome / Firefox。本机 SQLite 模式使用 Python 标准库，**不需要 npm、pip、数据库服务或前端编译**。可选云数据库模式另需安装 PostgreSQL 驱动。
 
 ```bash
 python scripts/doctor.py
@@ -25,7 +25,7 @@ python server.py
 
 | 场景 | 操作与结果 |
 | --- | --- |
-| 收集群通知 | “收集信息 → 粘贴文本”，填写来源，保存到 SQLite |
+| 收集群通知 | “收集信息 → 粘贴文本”，填写来源，保存到个人资料库 |
 | 保存网页 | 输入公开网页链接，“读取正文”，去除脚本和导航后核对保存 |
 | 识别活动海报 | 选择 PNG/JPEG/WebP 图片，“AI 整理”，核对转录、时间与摘要 |
 | 导入文件与订阅 | 支持 UTF-8 TXT、Markdown、HTML；RSS/Atom 选择性收集 |
@@ -54,7 +54,22 @@ python server.py
 
 下载仓库源码 ZIP 并完整解压，进入包含 `server.py` 的项目目录，按“先运行”启动，然后创建自己的账号。应用会自动建立数据库，无需复制开发者电脑上的运行数据。源码附带文字通知、文件导入案例、合成海报和演示资料，具体操作见 [评审验证指南](docs/REVIEWER-GUIDE.md)。
 
-基础管理和规则提取可以直接验证。真实 AI 功能需要联网，并在运行服务的后端配置有效 OpenAI API Key 和可用模型。在线评审版将由项目统一提供 AI 服务；当前正在准备云端存储适配，部署地址会在验证通过后补充。
+基础管理和规则提取可以直接验证。真实 AI 功能需要联网，并在运行服务的后端配置有效 OpenAI API Key 和可用模型。在线评审版将由项目统一提供 AI 服务；PostgreSQL 存储适配已加入源码，Neon 实例验证和在线部署在后续进行，部署地址会在验证通过后补充。
+
+## 本机与云端存储
+
+默认使用本机 SQLite，关闭程序和重启电脑后资料保留。设置 `DATABASE_URL` 或在所选数据目录中保存 `database.env` 后，切换到 PostgreSQL：账号、会话、AI 使用次数、通知、笔记、收藏及待办都由数据库保存，应用服务重启后可重新读取。
+
+云数据库模式安装与检查：
+
+```bash
+python -m pip install -r requirements-cloud.txt
+python scripts/check_database.py
+```
+
+Windows 可双击 `configure-cloud.cmd`，在隐藏输入中保存连接串。默认配置放在 `data/cloud-test/database.env`，用于独立验证；随后运行 `python server.py --data-dir data/cloud-test --port 8767`，打开 `http://127.0.0.1:8767`。原本机账号和资料库继续保留，模式间可通过 JSON 备份迁移资料。
+
+云端连接失败会明确报错，配置为空也会拦截启动。完整配置、存储结构与部署安排见 [云存储说明](docs/CLOUD-STORAGE.md)。
 
 ## 后端统一配置 OpenAI（仅开发者操作）
 
@@ -74,11 +89,11 @@ AI 输出摘要、分类、标签、实体、行动建议与警告。程序保�
 
 摘要与任务建议是草稿。只有在阅读页核对并勾选确认，才创建正式待办。修改原文会清除旧 AI 分析，已确认的待办保留。重新整理后，程序尝试按同一通知下的标题或明确行动类型关联原待办，展示旧截止、新截止与原文依据；勾选确认后更新原待办，保留名称、完成状态与提醒提前量，不新增副本。匹配有歧义或原文缺少完整时间时，继续手动核对修改。已导入系统日历的事项需重新导出并在日历中核对，不会自动同步。
 
-资料问答先在本地按字符与关键词检索，再把相关正文片段发送给模型，最多选取 8 条资料。回答附来源入口，可直接打开原文。个人笔记和回收站不参与问答检索；重要时间和材料要求可通过来源再次核对。
+资料问答先在资料库内按字符与关键词检索，再把相关正文片段发送给模型，最多选取 8 条资料。回答附来源入口，可直接打开原文。个人笔记和回收站不参与问答检索；重要时间和材料要求可通过来源再次核对。
 
 ## 数据、提醒与多设备
 
-- 账号与会话保存在 `data/accounts.sqlite3`；每个用户的资料库位于 `data/users/<用户ID>/campus.sqlite3`。整个 `data/` 目录被 Git 忽略。密码使用带随机盐的 scrypt，数据库只保存会话令牌的哈希。退出登录会撤销该会话。
+- 本机模式的账号与会话保存在 `data/accounts.sqlite3`，每个用户的资料库位于 `data/users/<用户ID>/campus.sqlite3`。云模式在 PostgreSQL 中按账号选择独立 schema。整个 `data/` 目录被 Git 忽略；密码使用带随机盐的 scrypt，会话令牌只保存哈希，退出登录会撤销该会话。
 - “导出完整备份”包含资料、标签、笔记、任务与回收站，**不包含 API Key、账号密码或会话令牌**。恢复为追加导入，不覆盖原数据；重复恢复会产生副本。
 - 所有任务时间按北京时间（UTC+08:00）存储和输入，日历导出转为 UTC。
 - 单条待办可在阅读页点击右侧垃圾桶，或在编辑窗口点击“删除此待办”；10 秒内可在提示中撤销。删除不影响通知、笔记和其他待办；已删除事项不再参与网页提醒、统计、备份或后续日历导出。已经导入系统日历的旧事项需自行在日历中删除。
@@ -102,11 +117,14 @@ server.py                 HTTP 路由、访问控制、应用入口
 app/core.py               SQLite、FTS5、状态、任务、规则提取、备份、日历
 app/ai.py                 后端统一 OpenAI 配置、请求、结果核对与问答
 app/auth.py               注册、密码哈希、会话撤销与每账号 AI 使用次数
+app/postgres.py           可选 PostgreSQL 存储、账号与用户空间、中文检索
 app/network.py            公网网页 / RSS 捕获、DNS 地址固定、重定向检查
 app/demo.py               原创合成演示数据
 web/                      原生 JavaScript、CSS、PWA 应用外壳
 tests/test_app.py         离线回归与 HTTP 集成测试
+tests/test_postgres.py    独立 PostgreSQL 实例上的存储与 HTTP 回归
 scripts/doctor.py         环境检查
+scripts/check_database.py 云数据库连接与基础结构检查
 scripts/package.py        从已提交的 Git 状态打包源码与历史
 docs/                     产品、开发、验证与 AI 协作说明
 submission/               个人参赛提交说明与生成的交付包
@@ -122,7 +140,7 @@ node tests/test_frontend.cjs
 node tests/test_reminders.cjs
 ```
 
-自动检查覆盖持久化、中文检索、版本冲突、相同待办防重复、截止时间确认更新、单条待办删除与撤销、删除恢复、原子备份恢复、日历格式、相对日期、活动/报名时间区分、AI 引用与异常响应、账号隔离、后端配置和 HTTP/抓取边界。当前 52 项 Python 回归、8 个前端建议匹配案例与 10 个页内提醒案例通过；详见 [验证记录](docs/VALIDATION.md)。
+自动检查覆盖持久化、中文检索、版本冲突、相同待办防重复、截止时间确认更新、单条待办删除与撤销、删除恢复、原子备份恢复、日历格式、相对日期、活动/报名时间区分、AI 引用与异常响应、账号隔离、后端配置和 HTTP/抓取边界。原有 52 项检查与新增 PostgreSQL / 配置检查合计 91 项：90 项通过，1 项为云模式不适用的 SQLite 专属迁移检查（已在 SQLite 模式通过）。8 个前端建议匹配案例与 10 个页内提醒案例通过；详见 [验证记录](docs/VALIDATION.md)。未配置独立测试数据库时，PostgreSQL 集成检查会明确跳过。
 
 真实 AI 验收可使用 [合成通知](examples/演示通知.txt) 与 [合成海报](web/sample-poster.jpg)。配置后端环境变量或 `data/server.env` 后，执行 `python scripts/live_ai_check.py --run`，会对合成资料进行文字、海报和问答共 3 次真实计费请求，并把结果写入 `artifacts/live-ai-check.json`。不带 `--run` 不发送请求。
 
@@ -134,7 +152,7 @@ node tests/test_reminders.cjs
 
 ### 后端统一提供 AI，用户资料按账号隔离
 
-我希望其他人注册后就能使用，因此提出把 API 配置放在后端，由项目维护者统一提供服务。[AI 类](app/ai.py) 读取服务端配置，[CampusServer](server.py) 持有 AI 服务实例，并通过 `user_store(user_id)` 为当前登录用户选择独立 SQLite 资料库。AI 服务可以共用，通知、笔记和待办则各自保存。这次调整涉及账号认证、数据访问和配置入口，使个人原型具备供其他用户使用的基础。对应提交：`2b21fdc`。
+我希望其他人注册后就能使用，因此提出把 API 配置放在后端，由项目维护者统一提供服务。[AI 类](app/ai.py) 读取服务端配置，[CampusServer](server.py) 持有 AI 服务实例，在本机模式下通过 `user_store(user_id)` 为当前登录用户选择独立 SQLite 资料库。AI 服务可以共用，通知、笔记和待办则各自保存。这次调整涉及账号认证、数据访问和配置入口，使个人原型具备供其他用户使用的基础。对应提交：`2b21fdc`。
 
 ### AI 建议与正式待办分开，通知改期后确认更新
 
@@ -154,7 +172,9 @@ node tests/test_reminders.cjs
 
 ## 第三方来源与许可证
 
-项目源码按 [MIT License](LICENSE) 开源。前端图标、页面插画与演示通知均在本项目中编写，无外部图片、字体、图标包、第三方 JavaScript 或 Python 运行依赖。Python 与其内置 SQLite 由运行环境提供；未把解释器复制进发布包。
+项目源码按 [MIT License](LICENSE) 开源。前端图标、页面插画与演示通知均在本项目中编写，无外部图片、字体、图标包或第三方 JavaScript。Python 与其内置 SQLite 由运行环境提供。
+
+云模式通过可选依赖 [Psycopg 3](https://www.psycopg.org/psycopg3/docs/) 连接 PostgreSQL，版本记录在 `requirements-cloud.txt`，许可证见 [Psycopg LICENSE](https://github.com/psycopg/psycopg/blob/master/LICENSE.txt)。云端检索使用 [pg_trgm](https://www.postgresql.org/docs/current/pgtrgm.html)。驱动由 pip 安装，Python、PostgreSQL 及本地验证用的数据库程序均不随源码包分发。
 
 OpenAI API 是外部在线服务，非随项目分发的开源模型。服务规范见 [OpenAI API 文档](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)；默认模型能力参考 [GPT-4.1 mini 官方说明](https://developers.openai.com/api/docs/models/gpt-4.1-mini)。检索使用 [SQLite FTS5 trigram](https://www.sqlite.org/fts5.html)。这些链接为实现参考，不构成对官方代码的复制。当前到期提醒为页内提示，不依赖浏览器系统通知 API。
 

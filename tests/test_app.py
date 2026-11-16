@@ -37,10 +37,16 @@ def analysis():
 
 
 class Base(unittest.TestCase):
+    def make_store(self, path):
+        return Store(path)
+
+    def make_server(self, address, directory):
+        return CampusServer(address, directory, database_url="")
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(dir=TEMP)
         self.path = Path(self.temp.name)
-        self.store = Store(self.path / "test.sqlite3")
+        self.store = self.make_store(self.path / "test.sqlite3")
 
     def tearDown(self):
         self.temp.cleanup()
@@ -53,7 +59,7 @@ class PersistenceTests(Base):
     def test_real_persistence_and_full_lifecycle(self):
         item = self.item(tags=["编程"])
         item = self.store.update(item["id"], {"revision": 1, "notes": "准备演示", "starred": True, "status": "processed"})
-        reopened = Store(self.path / "test.sqlite3")
+        reopened = self.make_store(self.path / "test.sqlite3")
         self.assertEqual(reopened.get(item["id"])["notes"], "准备演示")
         self.assertTrue(reopened.get(item["id"])["starred"])
         reopened.update(item["id"], {"revision": item["revision"], "status": "archived"})
@@ -116,7 +122,7 @@ class PersistenceTests(Base):
         item = self.item(notes="")
         self.store.create_task(item["id"], {"title": "报名"})
         backup = self.store.export()
-        restored = Store(self.path / "restored.sqlite3")
+        restored = self.make_store(self.path / "restored.sqlite3")
         restored.restore(backup)
         self.assertNotEqual(restored.items()[0]["id"], item["id"])
         self.assertEqual(len(restored.tasks()), 1)
@@ -143,7 +149,7 @@ class PersistenceTests(Base):
         # Restoring the parent notice must not resurrect an individually removed task.
         item = self.store.update(item["id"], {"revision": item["revision"], "deleted": True})
         item = self.store.update(item["id"], {"revision": item["revision"], "deleted": False})
-        reopened = Store(self.path / "test.sqlite3")
+        reopened = self.make_store(self.path / "test.sqlite3")
         self.assertEqual(len(reopened.tasks()), 2)
         reopened.update_task(removed["id"], {"revision": result["revision"], "deleted": False})
         restored = next(t for t in reopened.tasks() if t["id"] == removed["id"])
@@ -181,7 +187,7 @@ class PersistenceTests(Base):
                 INSERT INTO tasks SELECT id,item_id,title,due_at,remind_minutes,done,evidence,created_at,revision FROM legacy_tasks;
                 DROP TABLE legacy_tasks;
             ''')
-        reopened = Store(self.path / "test.sqlite3")
+        reopened = self.make_store(self.path / "test.sqlite3")
         self.assertEqual(reopened.tasks()[0]["id"], task["id"])
         self.assertEqual(reopened.tasks()[0]["remind_minutes"], 30)
         self.assertEqual(reopened.tasks()[0]["deleted"], 0)
@@ -437,7 +443,7 @@ class DeadlineProposalTests(Base):
         payload["task_revision"] += 1
         self.store.create_task(item["id"], {"title": "提交材料", "due_at": "2026-12-10T22:00:00+08:00"})
         self.store.apply_task_deadline(task["id"], {**payload, "due_at": "2099-01-01T00:00:00+08:00"})
-        tasks = Store(self.path / "test.sqlite3").tasks()
+        tasks = self.make_store(self.path / "test.sqlite3").tasks()
         updated = next(t for t in tasks if t["id"] == task["id"])
         self.assertEqual(len(tasks), 2)
         for key in ("id", "title", "created_at", "remind_minutes"):
@@ -505,7 +511,7 @@ class DeadlineProposalTests(Base):
 class HTTPTests(Base):
     def setUp(self):
         super().setUp()
-        self.server = CampusServer(("127.0.0.1", 0), self.path / "http")
+        self.server = self.make_server(("127.0.0.1", 0), self.path / "http")
         self.owner = self.server.accounts.register({"account":"test-owner", "name":"Test Owner", "password":"fixture-password-123"})
         self.token = self.server.accounts.new_session(self.owner)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -629,8 +635,8 @@ class HTTPTests(Base):
         self.assertEqual(self.request("/api/me",auth=False,headers={"Cookie":cookie})[0],401)
         with self.server.accounts.connect() as db:
             row=db.execute("SELECT password_hash FROM users WHERE id=?",(user["id"],)).fetchone()
-        self.assertNotEqual(row[0],"fixture-strong-password")
-        self.assertEqual(len(row[0]),64)
+        self.assertNotEqual(row["password_hash"],"fixture-strong-password")
+        self.assertEqual(len(row["password_hash"]),64)
 
     def test_no_browser_key_configuration_and_per_user_ai_quota(self):
         self.server.ai.key="sk-fixture-hidden-owner-key"

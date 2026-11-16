@@ -1,0 +1,2 @@
+# Optional: only required when DATABASE_URL selects PostgreSQL storage.
+psycopg[binary]==3.3.9

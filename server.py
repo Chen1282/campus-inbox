@@ -27,10 +27,17 @@ ROOT = Path(__file__).resolve().parent
 class CampusServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, directory, ai=None):
+    def __init__(self, address, directory, ai=None, database_url=None, database_namespace="campus"):
         self.data_directory = Path(directory)
         self.data_directory.mkdir(parents=True, exist_ok=True)
-        self.accounts = Accounts(self.data_directory)
+        if database_url is None:
+            from app.postgres import load_database_url
+            database_url = load_database_url(self.data_directory)
+        self.database = None
+        if database_url:
+            from app.postgres import PostgresDatabase
+            self.database = PostgresDatabase(database_url, namespace=database_namespace)
+        self.accounts = self.database.accounts if self.database else Accounts(self.data_directory)
         self.stores = {}
         self.stores_lock = threading.Lock()
         self.ai = ai or AI(self.data_directory)
@@ -54,12 +61,13 @@ class CampusServer(ThreadingHTTPServer):
     def user_store(self, user_id):
         with self.stores_lock:
             if user_id not in self.stores:
-                self.stores[user_id] = Store(self.data_directory / "users" / user_id / "campus.sqlite3")
+                self.stores[user_id] = (self.database.user_store(user_id) if self.database else
+                                       Store(self.data_directory / "users" / user_id / "campus.sqlite3"))
             return self.stores[user_id]
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "CampusInbox/1.0"
+    server_version = "CampusInbox/1.3.0"
 
     @property
     def local(self):
@@ -169,7 +177,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(target.read_bytes(), mime=mime + ("; charset=utf-8" if mime.startswith("text/") else ""))
                 return
             if path == "/api/health" and not mutation:
-                self.send({"ok": True, "version": "1.1.1", "authenticated": self.authenticated()})
+                self.send({"ok": True, "version": "1.3.0", "authenticated": self.authenticated()})
                 return
             if path in ("/api/auth/login", "/api/auth/register") and mutation:
                 data = self.json_body()
@@ -272,9 +280,13 @@ def main():
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--data-dir", type=Path, default=ROOT / "data")
     args = parser.parse_args()
-    server = CampusServer((args.host, args.port), args.data_dir)
+    try:
+        server = CampusServer((args.host, args.port), args.data_dir)
+    except Problem as error:
+        parser.exit(1, error.message + "\n")
     print(f"Campus Inbox running: http://127.0.0.1:{server.server_port}", flush=True)
-    print("Data: " + str(args.data_dir.resolve()), flush=True)
+    print("Storage: PostgreSQL (remote database)" if server.database else
+          "Data: " + str(args.data_dir.resolve()), flush=True)
     if args.host == "0.0.0.0":
         print("LAN mode enabled. Users must register and log in to their own workspace. Use trusted networks only.", flush=True)
     try:

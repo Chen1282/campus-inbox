@@ -247,6 +247,8 @@ def validate_analysis(data, content, model):
 
 
 class Store:
+    same_due = "due_at IS ?"
+
     def __init__(self, path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -294,6 +296,9 @@ class Store:
                 yield db
         finally:
             db.close()
+
+    def begin_write(self, db):
+        db.execute("BEGIN IMMEDIATE")
 
     @staticmethod
     def unpack(row):
@@ -426,8 +431,9 @@ class Store:
             raise Problem("提醒提前量应为 0–43200 分钟")
         task_id = uuid.uuid4().hex
         with self.connect() as db:
-            inserted = db.execute("""INSERT INTO tasks(id,item_id,title,due_at,remind_minutes,evidence,created_at)
-                SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM tasks WHERE item_id=? AND title=? AND due_at IS ? AND deleted=0)""",
+            self.begin_write(db)
+            inserted = db.execute(f"""INSERT INTO tasks(id,item_id,title,due_at,remind_minutes,evidence,created_at)
+                SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM tasks WHERE item_id=? AND title=? AND {self.same_due} AND deleted=0)""",
                 (task_id, item_id, title, due, minutes, text(data.get("evidence", ""), 500), now(), item_id, title, due))
             if inserted.rowcount != 1:
                 raise Problem("相同待办已存在，可在上方编辑或重新打开", 409)
@@ -435,7 +441,7 @@ class Store:
 
     def update_task(self, task_id, data):
         with self.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
+            self.begin_write(db)
             old = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
             if not old:
                 raise Problem("待办不存在", 404)
@@ -447,7 +453,7 @@ class Store:
             if "deleted" in data:
                 if not isinstance(data["deleted"], bool):
                     raise Problem("待办删除状态不正确")
-                if old["deleted"] and db.execute("SELECT 1 FROM tasks WHERE item_id=? AND title=? AND due_at IS ? AND deleted=0 AND id<>?",
+                if old["deleted"] and db.execute(f"SELECT 1 FROM tasks WHERE item_id=? AND title=? AND {self.same_due} AND deleted=0 AND id<>?",
                                                  (old["item_id"], old["title"], old["due_at"], task_id)).fetchone():
                     raise Problem("已存在相同待办，无法重复恢复", 409)
                 values["deleted"] = int(data["deleted"])
@@ -475,7 +481,7 @@ class Store:
             raise Problem("请选择有效的时间建议")
         with self.connect() as db:
             # Check the source and task revisions under the same write lock.
-            db.execute("BEGIN IMMEDIATE")
+            self.begin_write(db)
             task = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
             if not task or task["deleted"]:
                 raise Problem("待办不存在", 404)

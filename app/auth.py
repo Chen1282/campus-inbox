@@ -13,6 +13,8 @@ from .core import Problem, text
 
 
 class Accounts:
+    duplicate_account_errors = (sqlite3.IntegrityError,)
+
     def __init__(self, directory):
         self.path = Path(directory) / "accounts.sqlite3"
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -61,7 +63,7 @@ class Accounts:
         try:
             with self.connect() as db:
                 db.execute("INSERT INTO users VALUES(?,?,?,?,?,?)", (user["id"], account, name, salt, hashed, int(time.time())))
-        except sqlite3.IntegrityError:
+        except self.duplicate_account_errors:
             raise Problem("此账号已被使用，请换一个账号", 409)
         return user
 
@@ -99,9 +101,9 @@ class Accounts:
     def quota(self, user_id, day, limit, reserve=False):
         with self.connect() as db:
             if reserve:
-                db.execute("INSERT OR IGNORE INTO ai_usage VALUES(?,?,0)", (user_id, day))
+                db.execute("INSERT INTO ai_usage VALUES(?,?,0) ON CONFLICT(user_id,day) DO NOTHING", (user_id, day))
                 changed = db.execute("UPDATE ai_usage SET calls=calls+1 WHERE user_id=? AND day=? AND calls<?", (user_id, day, limit))
                 if changed.rowcount != 1:
                     raise Problem("今天的 AI 使用次数已用完，明天再来；资料管理仍可正常使用", 429)
             row = db.execute("SELECT calls FROM ai_usage WHERE user_id=? AND day=?", (user_id, day)).fetchone()
-        return {"used": row[0] if row else 0, "limit": limit}
+        return {"used": row["calls"] if row else 0, "limit": limit}

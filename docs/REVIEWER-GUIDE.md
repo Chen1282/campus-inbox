@@ -1,6 +1,6 @@
 # 评审验证指南
 
-本指南对应当前可本地运行的版本。在线评审版正在准备云数据库适配，部署通过后会在 README 补充入口。
+本指南对应 1.3.0 本地运行与可选 PostgreSQL 存储。在线评审版待 Neon 实例及部署验证后在 README 补充入口。
 
 ## 从源码启动
 
@@ -63,3 +63,5 @@ python -m unittest discover -s tests -v
 前端回归需要 Node，命令为 `node tests/test_frontend.cjs` 和 `node tests/test_reminders.cjs`。运行应用本身不需要 Node。
 
 已有检查结果见 [验证记录](VALIDATION.md) 与 [用户验收记录](USER-ACCEPTANCE-2026-11-16.md)；代码结构和数据流程见 [开发说明](DEVELOPMENT.md)，人机分工见 [协作记录](AI-COLLABORATION.md)。
+
+云数据库模式的安装、隐藏输入配置和独立测试步骤见 [云存储说明](CLOUD-STORAGE.md)。

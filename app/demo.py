@@ -5,7 +5,7 @@ from .core import TZ, rule_analysis
 
 def seed(store):
     with store.connect() as db:
-        if db.execute("SELECT count(*) FROM items WHERE demo=1").fetchone()[0]:
+        if db.execute("SELECT count(*) AS total FROM items WHERE demo=1").fetchone()["total"]:
             return {"added": 0, "message": "演示资料已存在，没有重复添加"}
     today = datetime.now(TZ).replace(hour=18, minute=0, second=0, microsecond=0)
     def dt(days, hour=18):
