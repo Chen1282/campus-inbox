@@ -1645,6 +1645,8 @@ dialog::backdrop {
 .toast.error {
   background:#925751
 }
+.reminder-toast {background:#355b50;flex-wrap:wrap;border:1px solid #a2c4b4}
+.reminder-toast span {flex:1 1 220px}
 .toast button {
   color:#d9f1e7;
   text-decoration:underline;

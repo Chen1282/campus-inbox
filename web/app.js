@@ -53,15 +53,19 @@ async function api(path, data) {
   if (!response.ok) { const error = new Error(result.error || '请求未完成'); error.status=response.status; error.data=result; throw error; }
   return result;
 }
-function toast(message, type='', undo=null) {
-  const node=document.createElement('div'); node.className='toast '+type;
-  const span=document.createElement('span'); span.textContent=message; node.append(span);
-  if (undo) { const b=document.createElement('button');b.textContent='撤销';b.onclick=async()=>{try{await undo();node.remove();}catch(e){toast(e.message,'error');}};node.append(b); }
+function toastHost(){
   // A modal dialog occupies the browser's top layer; body toasts sit behind it.
   const dialog=modal.open?modal:reader.open?reader:null;
   let host=dialog?$('.dialog-toasts',dialog):$('#toasts');
   if(!host){host=document.createElement('div');host.className='dialog-toasts';host.setAttribute('role','status');host.setAttribute('aria-live','polite');dialog.append(host);}
-  host.append(node);setTimeout(()=>{node.remove();if(dialog&&!host.children.length)host.remove();},undo?10000:6500);
+  return host;
+}
+function moveReminderToasts(){const nodes=$$('.reminder-toast');if(nodes.length){const host=toastHost();nodes.forEach(node=>host.append(node));}}
+function toast(message, type='', undo=null, duration=undo?10000:6500) {
+  const node=document.createElement('div'); node.className='toast '+type;
+  const span=document.createElement('span'); span.textContent=message; node.append(span);
+  if (undo) { const b=document.createElement('button');b.textContent='撤销';b.onclick=async()=>{try{await undo();node.remove();}catch(e){toast(e.message,'error');}};node.append(b); }
+  const host=toastHost();host.append(node);if(duration)setTimeout(()=>{node.remove();if(host.classList.contains('dialog-toasts')&&!host.children.length)host.remove();},duration);return node;
 }
 function dateShort(value, withTime=true) {
   if(!value)return '未设时间'; const d=new Date(value);if(!Number.isFinite(+d))return '时间待核对';
@@ -156,7 +160,7 @@ function renderTasks(){
   const groups=[['overdue','已过截止时间',t=>!t.done&&t.due_at&&+new Date(t.due_at)<now],['today','今天截止',t=>!t.done&&t.due_at&&+new Date(t.due_at)>=now&&+new Date(t.due_at)<=+end],['next','接下来',t=>!t.done&&t.due_at&&+new Date(t.due_at)>+end],['unscheduled','未设置时间',t=>!t.done&&!t.due_at],['done','已经完成',t=>t.done]];
   $('#main').innerHTML=heading('行动待办','把“看到了”变成“做到了”。所有时间均按北京时间显示。','FROM INFORMATION TO ACTION',`<a class="btn" href="/api/calendar" download>${icon('calendar')}导出日历</a>`)+
   `<div class="dashboard-layout"><section>${query?`<p class="small muted" role="status">搜索结果 · ${tasks.length} 项待办；同时匹配待办标题及关联通知的标题、正文、标签、笔记与整理结果。</p>`:''}${tasks.length?groups.map(([key,label,filter])=>{const rows=tasks.filter(filter);return rows.length?`<div class="task-group ${key}">${icon(key==='done'?'check':'clock')}${label}<span class="muted">${rows.length}</span></div>${rows.map(t=>`<article class="task-row ${t.done?'done':''}"><button class="task-tick ${t.done?'done':''}" aria-label="${t.done?'重新打开':'完成'} ${esc(t.title)}" data-action="task-done" data-id="${t.id}">${t.done?icon('check'):''}</button><div class="task-content"><h3>${esc(t.title)}</h3><p>${esc(t.item_title)}</p></div><span class="task-date ${key==='overdue'?'overdue':''}">${t.due_at?dateShort(t.due_at):'时间待确认'}</span><button class="btn" data-action="read" data-id="${t.item_id}">查看通知</button></article>`).join('')}`:'';}).join(''):query?empty('没有找到相关待办','试试待办名称、通知正文或笔记中的关键词，或清空搜索查看全部待办。',''):empty('下一步，从一条通知开始','在阅读页手动添加待办，或先让 AI 提取，再核对时间后加入行动列表。')}
-  <div class="notice" style="margin-top:25px">网页打开时可显示到期提醒。需要关闭网页后的提醒，请导出日历并导入系统日历，由日历应用执行通知。</div></section><aside class="aside">${aside()}</aside></div>`;
+  <div class="notice" style="margin-top:25px">页内提醒仅在拾页网页运行时显示，无需系统通知权限。可在“设置与工具”中开启或关闭。</div></section><aside class="aside">${aside()}</aside></div>`;
 }
 function renderStats(){
   const items=state.items, total=items.length;
@@ -165,7 +169,7 @@ function renderStats(){
   $('#main').innerHTML=heading('数据概览','看看信息的去向，也看看行动的进展。','A LITTLE MORE CLARITY')+statsStrip()+`<div class="analysis-grid"><section class="chart-box"><h2>资料分类分布</h2>${Object.entries(CAT).map(([cat,[c]])=>{const n=items.filter(i=>i.category===cat).length;return `<div class="bar-row"><span>${cat}</span><div class="bar-track"><div class="bar-fill" style="width:${total?n/total*100:0}%;background:${c}"></div></div><span class="muted">${n} 条</span></div>`;}).join('')}<p class="metric-note">共 ${total} 条资料 · 不含回收站</p></section><section class="chart-box"><h2>最近 7 天收集情况</h2><div class="week-chart" role="img" aria-label="${esc(last7.map(x=>x.label+' '+x.count+'条').join('，'))}">${last7.map(x=>`<div class="week-col"><span>${x.count}</span><div class="week-bar" style="height:${x.count/peak*100}px"></div><span>${x.label}</span></div>`).join('')}</div><p class="metric-note">按北京时间的资料收集日期统计</p></section><section class="chart-box"><h2>处理状态</h2>${Object.entries(STATUS).map(([key,label])=>{const n=items.filter(i=>i.status===key).length;return `<div class="bar-row"><span>${label}</span><div class="bar-track"><div class="bar-fill" style="width:${total?n/total*100:0}%"></div></div><span class="muted">${n} 条</span></div>`;}).join('')}</section><section class="chart-box"><h2>AI 整理覆盖</h2><div style="font-size:38px;font-weight:600;color:var(--teal)">${items.filter(i=>i.analysis?.provider==='openai').length}<span style="font-size:13px;font-weight:400;color:var(--muted)"> / ${total} 条资料</span></div><p class="metric-note">仅统计实际获得 OpenAI 整理结果的资料，规则提取不计入。${items.filter(i=>i.demo).length} 条为合成演示资料。</p></section></div><div class="help-card"><h2>信息最终要落到行动上</h2><p>当前有 ${state.tasks.filter(t=>!t.done).length} 项未完成待办，${state.tasks.filter(t=>t.done).length} 项已经完成。统计只描述本机资料，不作为产品效果或真实用户使用数据。</p></div>`;
 }
 
-function openModal(title,subtitle,body){modal.innerHTML=`<div class="modal-head"><div><h2 id="modal-title">${esc(title)}</h2>${subtitle?`<p>${esc(subtitle)}</p>`:''}</div><button class="icon-btn" data-action="close-modal" aria-label="关闭窗口">${icon('close')}</button></div><div class="modal-body">${body}</div>`;if(!modal.open)modal.showModal();}
+function openModal(title,subtitle,body){$('#toasts').append(...$$('.reminder-toast',modal));modal.innerHTML=`<div class="modal-head"><div><h2 id="modal-title">${esc(title)}</h2>${subtitle?`<p>${esc(subtitle)}</p>`:''}</div><button class="icon-btn" data-action="close-modal" aria-label="关闭窗口">${icon('close')}</button></div><div class="modal-body">${body}</div>`;if(!modal.open)modal.showModal();moveReminderToasts();}
 function freshCapture(mode='text',preset={}){return {mode,title:'',content:'',source:'手动收集',url:'',category:'其他',tags:'',analysis:null,image:null,allow_duplicate:false,...preset};}
 function capture(mode='text',preset={}) {if(mode==='text'&&!Object.keys(preset).length&&state.capture&&(state.capture.title||state.capture.content||state.capture.image)){renderCapture();toast('已恢复本次未保存的收集草稿');return;}state.capture=freshCapture(mode,preset);renderCapture();}
 function lockCaptureControls(){if(!modal.open)return;$$('form[data-form="capture"] input,form[data-form="capture"] textarea,form[data-form="capture"] select,form[data-form="capture"] button,.modal-tabs button,[data-action="clear-capture"],#rss-url,[data-rss],[data-action="fetch-rss"],[data-action="import-rss"]',modal).forEach(el=>el.disabled=!!state.captureBusy);}
@@ -259,10 +263,11 @@ function proposalView(item,proposal,index,tasks,target){
 function openReader(id){
   const item=[...state.items,...state.trash].find(x=>x.id===id);if(!item){toast('资料已变更，请刷新后重试','error');return;}
   state.reader=id;const analysis=item.analysis,tasks=state.tasks.filter(t=>t.item_id===id),targets=proposalTargets(analysis?.tasks||[],tasks);
+  $('#toasts').append(...$$('.reminder-toast',reader));
   reader.innerHTML=`<div class="modal-head"><span class="small muted">${icon('book')} 纯净阅读</span><div class="reader-head-actions"><button class="icon-btn ${item.starred?'starred':''}" data-action="star" data-id="${id}" aria-label="${item.starred?'取消收藏':'收藏'}">${icon('star')}</button><button class="icon-btn" data-action="edit" data-id="${id}" aria-label="编辑资料">${icon('edit')}</button><button class="icon-btn" data-action="close-reader" aria-label="关闭阅读页">${icon('close')}</button></div></div><div class="reader-body"><div class="reader-labels">${categoryTag(item.category)}<span>${esc(item.source)}</span><span>· ${esc(relative(item.created_at))}</span>${item.demo?'<span class="demo-chip">原创合成演示资料</span>':''}</div><h1 id="reader-title">${esc(item.title)}</h1><div class="card-tags">${item.tags.map(t=>`<span class="tag"># ${esc(t)}</span>`).join('')}</div>${item.url?`<p class="reader-source">原文链接：<a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${esc(item.url)} ${icon('external')}</a></p>`:''}<div class="reader-toolbar"><select id="reader-status" aria-label="资料状态">${Object.entries(STATUS).map(([v,l])=>`<option value="${v}" ${item.status===v?'selected':''}>${l}</option>`).join('')}</select><button class="btn soft" data-action="analyze-item" data-id="${id}">${icon('spark')}${analysis?.provider==='openai'?'重新 AI 整理':'AI 整理通知'}</button><button class="btn" data-action="find-duplicates" data-id="${id}">${icon('search')}查找相似</button><button class="btn" data-action="${item.deleted?'restore-item':'trash-item'}" data-id="${id}">${icon(item.deleted?'undo':'trash')}${item.deleted?'恢复资料':'移入回收站'}</button></div><div id="reader-errors"></div>${analysis?analysisView(analysis):'<div class="notice">还没有整理草稿。可以直接阅读、添加待办，或让 AI 提取报名要求与时间。</div>'}<section class="reader-section"><h2>${icon('file')}通知原文</h2><div class="reader-text">${esc(item.content)}</div></section>${!item.deleted?`<section class="reader-section"><h2>${icon('task')}行动待办 <span class="muted small">${tasks.length} 项</span></h2>${tasks.map(t=>`<div class="reader-task"><button class="task-tick ${t.done?'done':''}" data-action="task-done" data-id="${t.id}" aria-label="${t.done?'重新打开':'完成'} ${esc(t.title)}">${t.done?icon('check'):''}</button><div>${esc(t.title)}<span class="small">${t.due_at?dateShort(t.due_at)+' · 提前 '+t.remind_minutes+' 分钟提醒':'未设截止时间'}</span></div><button class="icon-btn" data-action="edit-task" data-id="${t.id}" aria-label="编辑待办时间">${icon('edit')}</button><button class="icon-btn task-delete" data-action="delete-task" data-id="${t.id}" aria-label="删除待办：${esc(t.title)} · ${esc(dateShort(t.due_at))}" title="删除这条待办，10秒内可撤销">${icon('trash')}</button></div>`).join('')}${analysis?.tasks?.length?`<div class="notice" style="margin-top:15px">以下为提取建议。已有事项可核对后更新时间，新事项可核对后加入。所有时间均为北京时间。</div>${analysis.tasks.map((t,n)=>proposalView(item,t,n,tasks,targets[n])).join('')}`:''}<button class="btn" style="margin-top:17px" data-action="new-task" data-id="${id}">${icon('plus')}手动添加待办</button></section>`:''}<section class="reader-section"><h2>${icon('edit')}我的笔记</h2><form data-form="notes" data-id="${id}"><div class="field"><textarea name="notes" aria-label="我的笔记" maxlength="12000" placeholder="记下你对这条信息的想法、报名进度或需要补充的材料…">${esc(state.readerNotes.get(id)??item.notes)}</textarea></div><button class="btn" type="submit">保存笔记</button></form></section></div>`;
   $('#reader-status').onchange=async e=>{try{rememberNotes();await updateItem(id,{status:e.target.value});openReader(id);toast('状态已更新');}catch(e){toast(e.message,'error');}};
   $('[name="notes"]',reader).oninput=e=>state.readerNotes.set(id,e.target.value);
-  if(!reader.open)reader.showModal();
+  if(!reader.open)reader.showModal();moveReminderToasts();
 }
 function rememberNotes(){const el=$('[name="notes"]',reader);if(state.reader&&el)state.readerNotes.set(state.reader,el.value);}
 async function updateItem(id,changes){const item=[...state.items,...state.trash].find(i=>i.id===id);if(!item)throw new Error('资料不存在，请刷新');const updated=await api('/api/items/'+id,{revision:item.revision,...changes});await load();return updated;}
@@ -276,7 +281,7 @@ function renderAsk(question=''){
 function settings(){
   const s=state.settings;
   const bookmarklet=`javascript:(()=>{const p=new URLSearchParams({url:location.href,title:document.title,text:getSelection().toString()});window.open(${JSON.stringify(location.origin+'/#capture=')}+encodeURIComponent(p.toString()),'_blank','noopener');})();`;
-  openModal('设置与工具','管理阅读工具、提醒和你的资料备份。',`<section class="settings-section"><h3>${icon('spark')} AI 助手</h3><div class="notice">${s.configured?'AI 助手已启用，可以直接整理通知和查询资料。':'AI 服务暂未开通，请联系项目维护者。'}<br>由项目统一提供服务，使用时仅发送相关通知或图片。</div><p class="small muted">今天已使用 ${s.quota?.used||0} / ${s.quota?.limit||30} 次。额度按北京时间每日更新。</p></section><section class="settings-section"><h3>${icon('link')} 浏览器快捷剪藏</h3><p class="small muted">把下面的按钮拖到浏览器书签栏。浏览网页时先选中想保存的文字，再点击书签，即可带入来源和正文；未选中文字时可读取网页。</p><a id="bookmarklet" class="bookmarklet" href="${esc(bookmarklet)}" title="拖到书签栏">${icon('leaf')}收进拾页</a><p class="external-note">部分网页会限制书签脚本，可复制链接或正文到收集窗口。</p></section><section class="settings-section"><h3>${icon('calendar')} 提醒</h3><div class="settings-actions"><button class="btn" data-action="notifications">开启网页提醒</button><a class="btn" href="/api/calendar" download>导出待办日历</a></div><p class="external-note">网页提醒仅在页面运行且获得浏览器许可时可用；关闭页面后的提醒请使用系统日历。</p></section><section class="settings-section"><h3>${icon('download')} 数据与备份</h3><div class="settings-actions"><a class="btn" href="/api/export" download>导出完整备份</a><label class="btn" for="backup-file">从备份追加恢复</label><input id="backup-file" type="file" accept=".json" hidden><button class="btn" data-action="demo">载入演示资料</button><button class="btn" data-action="open-trash">回收站 · ${state.trash.length}</button></div><p class="external-note">恢复会追加资料，不覆盖现有内容。重复恢复会产生副本。备份包含正文、个人笔记和待办，请自行妥善保存。</p></section><div class="small muted">拾页 Campus 1.2.2 · 个人校园信息工作空间<br>合成演示资料不会冒充真实活动；产品统计不代表真实用户效果。</div>`);
+  openModal('设置与工具','管理阅读工具、提醒和你的资料备份。',`<section class="settings-section"><h3>${icon('spark')} AI 助手</h3><div class="notice">${s.configured?'AI 助手已启用，可以直接整理通知和查询资料。':'AI 服务暂未开通，请联系项目维护者。'}<br>由项目统一提供服务，使用时仅发送相关通知或图片。</div><p class="small muted">今天已使用 ${s.quota?.used||0} / ${s.quota?.limit||30} 次。额度按北京时间每日更新。</p></section><section class="settings-section"><h3>${icon('link')} 浏览器快捷剪藏</h3><p class="small muted">把下面的按钮拖到浏览器书签栏。浏览网页时先选中想保存的文字，再点击书签，即可带入来源和正文；未选中文字时可读取网页。</p><a id="bookmarklet" class="bookmarklet" href="${esc(bookmarklet)}" title="拖到书签栏">${icon('leaf')}收进拾页</a><p class="external-note">部分网页会限制书签脚本，可复制链接或正文到收集窗口。</p></section><section class="settings-section"><h3>${icon('calendar')} 提醒</h3><div class="settings-actions"><button class="btn" data-action="notifications">开启页内提醒</button><button class="btn" data-action="disable-reminders">关闭页内提醒</button><a class="btn" href="/api/calendar" download>导出待办日历</a></div><p class="external-note">提醒只显示在拾页网页内，无需浏览器通知权限。请保持网页和后端服务运行；网页关闭时不会提醒。</p><div id="notification-feedback" role="status" class="notice${state.notificationFeedback?.error?' warning':''}">${esc(state.notificationFeedback?.message||notificationStatus())}</div></section><section class="settings-section"><h3>${icon('download')} 数据与备份</h3><div class="settings-actions"><a class="btn" href="/api/export" download>导出完整备份</a><label class="btn" for="backup-file">从备份追加恢复</label><input id="backup-file" type="file" accept=".json" hidden><button class="btn" data-action="demo">载入演示资料</button><button class="btn" data-action="open-trash">回收站 · ${state.trash.length}</button></div><p class="external-note">恢复会追加资料，不覆盖现有内容。重复恢复会产生副本。备份包含正文、个人笔记和待办，请自行妥善保存。</p></section><div class="small muted">拾页 Campus 1.2.3 · 个人校园信息工作空间<br>合成演示资料不会冒充真实活动；产品统计不代表真实用户效果。</div>`);
   $('#bookmarklet').onclick=e=>{e.preventDefault();toast('请把“收进拾页”拖到浏览器书签栏，再到其他网页使用');};
   $('#backup-file').onchange=async e=>{try{const f=e.target.files[0];if(!f)return;if(f.size>10*1024*1024)throw new Error('备份最大 10 MB');const parsed=JSON.parse(await f.text());const result=await api('/api/import',parsed);await load();settings();toast(`已追加恢复 ${result.items} 条资料、${result.tasks} 项待办`);}catch(e){toast(e.message,'error');}};
 }
@@ -304,7 +309,7 @@ async function act(action,el){
     case'new-task':rememberNotes();newTask(id);return;
     case'edit-task':{const task=state.tasks.find(t=>t.id===id);newTask(task.item_id,task);return;}
     case'delete-task':rememberNotes();{const task=state.tasks.find(t=>t.id===id);if(!task)throw new Error('待办已变更，请刷新');const owner=state.user.id,result=await api('/api/tasks/'+id,{revision:task.revision,deleted:true});if(modal.open&&$('[data-form="manual-task"]',modal)?.dataset.id===id)modal.close();await load();if(reader.open)openReader(state.reader);toast('已删除待办：'+task.title,'',async()=>{if(state.user?.id!==owner)throw new Error('请回到原账号撤销');rememberNotes();await api('/api/tasks/'+id,{revision:result.revision,deleted:false});await load();if(reader.open)openReader(state.reader);});}return;
-    case'task-done':rememberNotes();{const task=state.tasks.find(t=>t.id===id);await api('/api/tasks/'+id,{revision:task.revision,done:!task.done});await load();if(reader.open)openReader(state.reader);toast(task.done?'待办已重新打开':'已完成一项，继续保持从容。');}return;
+    case'task-done':rememberNotes();{const task=state.tasks.find(t=>t.id===id);await api('/api/tasks/'+id,{revision:task.revision,done:!task.done});if(!task.done)$$('.reminder-toast').filter(node=>node.dataset.taskId===id).forEach(node=>node.remove());await load();if(reader.open)openReader(state.reader);toast(task.done?'待办已重新打开':'已完成一项，继续保持从容。');}return;
     case'trash-item':case'restore-item':rememberNotes();await updateItem(id,{deleted:action==='trash-item'});reader.close();toast(action==='trash-item'?'已移入回收站，待办一起保留':'资料已恢复','',action==='trash-item'?async()=>{await updateItem(id,{deleted:false});}:null);return;
     case'clear-selection':state.selected.clear();renderContent();return;
     case'batch-processed':case'batch-archive':for(const selected of state.selected)await updateItem(selected,{status:action==='batch-archive'?'archived':'processed'});state.selected.clear();render();toast('所选资料状态已更新');return;
@@ -318,11 +323,13 @@ async function act(action,el){
     case'settings':state.settings=await api('/api/ai-status');settings();return;
     case'show-register':renderAuth('register');return;
     case'show-login':renderAuth('login');return;
-    case'logout':await api('/api/auth/logout',{});modal.close();reader.close();Object.assign(state,{items:[],trash:[],tasks:[],q:'',matches:null,view:'inbox',category:'',selected:new Set(),readerNotes:new Map(),capture:null,user:null,ask:null,askQuestion:''});renderAuth();return;
+    case'logout':await api('/api/auth/logout',{});$$('.reminder-toast').forEach(node=>node.remove());modal.close();reader.close();Object.assign(state,{items:[],trash:[],tasks:[],q:'',matches:null,view:'inbox',category:'',selected:new Set(),readerNotes:new Map(),capture:null,user:null,ask:null,askQuestion:'',notificationFeedback:null});renderAuth();return;
     case'help':help();return;
     case'demo':{const result=await api('/api/demo',{});await load();if(modal.open)modal.close();toast(result.message);}return;
     case'open-trash':modal.close();if(reader.open)reader.close();state.view='trash';state.category='';state.tab='all';state.source='all';state.selected.clear();render();return;
-    case'notifications':if(!('Notification'in window)||!window.isSecureContext)throw new Error('此浏览器或连接不支持通知，请导出日历使用系统提醒');{const permission=await Notification.requestPermission();localStorage.setItem('campus-notify',permission==='granted'?'on':'off');toast(permission==='granted'?'网页运行期间的到期提醒已开启':'未开启通知，仍可使用待办列表与日历');}return;
+    case'notifications':localStorage.setItem('campus-notify','on');notificationFeedback(notificationStatus());toast('页内到期提醒已开启');await reminders();return;
+    case'disable-reminders':localStorage.setItem('campus-notify','off');$$('.reminder-toast').forEach(node=>node.remove());notificationFeedback(notificationStatus());toast('页内提醒已关闭');return;
+
   }
 }
 
@@ -354,15 +361,40 @@ document.addEventListener('submit',async event=>{
     }
   }catch(e){toast(e.message,'error');if(form.isConnected){const error=document.createElement('div');error.className='inline-error form-error';error.setAttribute('role','alert');error.textContent=e.message;button.before(error);error.scrollIntoView({block:'nearest'});}if(e.status===409)await load();}finally{askControls.forEach(el=>{if(el.isConnected)el.disabled=false;});if(button.isConnected){button.disabled=false;button.innerHTML=old;}}
 });
+for(const dialog of [modal,reader])dialog.addEventListener('close',moveReminderToasts);
 reader.addEventListener('cancel',()=>rememberNotes());
 modal.addEventListener('cancel',()=>collectCapture());
 window.addEventListener('beforeunload',event=>{const draft=state.capture,dirty=[...state.readerNotes].some(([id,value])=>value!==([...state.items,...state.trash].find(i=>i.id===id)?.notes||''));if(dirty||draft&&(draft.title||draft.content||draft.image)){event.preventDefault();event.returnValue='';}});
 for(const d of [modal,reader])d.addEventListener('click',e=>{if(e.target===d){const box=d.getBoundingClientRect();if(e.clientX<box.left||e.clientX>box.right||e.clientY<box.top||e.clientY>box.bottom){if(d===reader)rememberNotes();else collectCapture();d.close();}}});
 document.addEventListener('keydown',event=>{if(event.key==='Escape'&&$('.shell')?.classList.contains('nav-open')){$('.shell').classList.remove('nav-open');syncNavigation();$('.mobile-menu').focus();return;}if(event.ctrlKey||event.metaKey||event.altKey||event.target.closest('input,textarea,select,[contenteditable]')||modal.open||reader.open)return;if(event.key==='/'){event.preventDefault();$('#search')?.focus();}if(event.key.toLowerCase()==='n'){event.preventDefault();capture();}});
 
+function notificationStatus(){
+  return localStorage.getItem('campus-notify')==='on'?'页内到期提醒已开启。请保持拾页网页和后端服务运行。':'页内到期提醒未开启。开启后，事项到期会在当前网页内显示提示。';
+}
+function notificationFeedback(message,error=false){
+  state.notificationFeedback={message,error};const box=$('#notification-feedback');if(box){box.textContent=message;box.className='notice'+(error?' warning':'');}
+}
+function showDueReminder(task,key,owner){
+  const acknowledged='campus-reminder-seen-'+owner+'-'+key;if(localStorage.getItem(acknowledged))return;
+  const existing=$$('.reminder-toast').find(node=>node.dataset.reminderKey===key);if(existing){moveReminderToasts();return;}
+  const node=toast('待办提醒：'+task.title+' · '+dateShort(task.due_at),'reminder-toast',null,0);node.dataset.reminderKey=key;node.dataset.taskId=task.id;
+  const acknowledge=()=>{if(state.user?.id===owner)localStorage.setItem(acknowledged,'1');node.remove();};
+  if(task.item_id){const read=document.createElement('button');read.textContent='查看通知';read.onclick=()=>{if(state.user?.id!==owner)return;acknowledge();if(modal.open)modal.close();openReader(task.item_id);};node.append(read);}
+  const dismiss=document.createElement('button');dismiss.textContent='知道了';dismiss.onclick=acknowledge;node.append(dismiss);
+}
+let reminderRunning=false;
 async function reminders(){
-  if(localStorage.getItem('campus-notify')!=='on'||!('Notification'in window)||Notification.permission!=='granted')return;
-  try{const {tasks}=await api('/api/tasks');for(const task of tasks){if(task.done||!task.due_at)continue;const due=+new Date(task.due_at),trigger=due-task.remind_minutes*60000,key='campus-reminded-'+task.id+'-'+task.due_at;if(Date.now()>=trigger&&Date.now()<=due+86400000&&!localStorage.getItem(key)){const message={body:task.title+' · '+dateShort(task.due_at),tag:task.id};if('serviceWorker'in navigator){const registration=await navigator.serviceWorker.getRegistration();if(registration)await registration.showNotification('拾页 · 待办提醒',message);else new Notification('拾页 · 待办提醒',message);}else new Notification('拾页 · 待办提醒',message);localStorage.setItem(key,'1');}}}catch(e){console.warn('提醒检查未完成：'+e.message);}
+  if(!state.user||reminderRunning)return;
+  if(localStorage.getItem('campus-notify')!=='on'){$$('.reminder-toast').forEach(node=>node.remove());return;}
+  reminderRunning=true;const owner=state.user.id;
+  try{
+    const {tasks}=await api('/api/tasks');if(state.user?.id!==owner)return;
+    const now=Date.now(),dueTasks=tasks.filter(task=>!task.done&&task.due_at&&now>=+new Date(task.due_at)-task.remind_minutes*60000&&now<=+new Date(task.due_at)+86400000);
+    const keys=new Set(dueTasks.map(task=>'campus-reminded-'+task.id+'-'+task.due_at));
+    $$('.reminder-toast').forEach(node=>{if(!keys.has(node.dataset.reminderKey))node.remove();});
+    for(const task of dueTasks){if(state.user?.id!==owner)return;showDueReminder(task,'campus-reminded-'+task.id+'-'+task.due_at,owner);}
+  }catch(error){console.warn('提醒检查未完成：'+error.message);if(state.user?.id===owner)notificationFeedback('暂时无法检查待办，请确认后端服务仍在运行。',true);}
+  finally{reminderRunning=false;}
 }
 function renderAuth(mode='login'){
   const registering=mode==='register';

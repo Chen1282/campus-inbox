@@ -23,11 +23,11 @@ def main():
         if p.parts[0] in ("data", "artifacts", ".git", ".venv") or p.name == ".env":
             raise SystemExit("Refusing to package sensitive local state: " + name)
     OUTPUT.mkdir(parents=True, exist_ok=True)
-    archive = OUTPUT / "campus-inbox-source-v1.2.2.zip"
+    archive = OUTPUT / "campus-inbox-source-v1.2.3.zip"
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
         for name in sorted(files):
             z.writestr("campus-inbox/" + name, git("show", revision + ":" + name))
-        z.writestr("campus-inbox/BUILD-INFO.json", json.dumps({"version": "1.2.2", "commit": revision,
+        z.writestr("campus-inbox/BUILD-INFO.json", json.dumps({"version": "1.2.3", "commit": revision,
                        "source": "committed Git tree", "contains_user_data": False}, indent=2))
     bundle = OUTPUT / "campus-inbox-history.bundle"
     subprocess.run(["git", "-C", str(ROOT), "bundle", "create", str(bundle), "--all"], check=True)
