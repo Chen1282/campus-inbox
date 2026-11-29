@@ -1,6 +1,6 @@
 # 云存储配置与验证
 
-版本 1.3.0 增加可选 PostgreSQL 存储，供免费 Render 服务连接独立数据库。本机模式继续使用 SQLite。在线评审地址待 Neon 实例及部署验证通过后补充。
+版本 1.3.0 的[在线评审版](https://campus-inbox-sdiu.onrender.com)使用 Render Web Service 和 Neon PostgreSQL，两个服务均部署在 Ohio。本机默认使用 SQLite。
 
 ## 两种模式
 
@@ -33,7 +33,9 @@ python server.py --data-dir data/cloud-test --port 8767
 
 打开 `http://127.0.0.1:8767`，注册测试账号，保存一条通知和待办；停止服务后用相同命令重启，再登录检查。检查脚本只初始化基础结构并核对连接，不读取已有个人资料，不调用 OpenAI。
 
-云数据库测试目录起初没有 AI 配置。如需在本机同时检查 AI，可在这个目录另行配置 `server.env`，或使用后端环境变量。最终托管时由维护者在平台填写 AI 配置，普通用户无需设置。
+使用 Neon 连接池时，检查脚本查询的 `pg_stat_ssl` 反映数据库后端所见的连接。可通过 Psycopg 的 `conn.pgconn.ssl_in_use` 核对客户端到 Neon 入口的 TLS。
+
+云数据库测试目录起初没有 AI 配置。本机可在这个目录另行配置 `server.env`，或使用后端环境变量。在线版的 AI 由维护者在 Render 后端配置。
 
 ## 存储与隔离
 
@@ -51,19 +53,23 @@ PostgreSQL 复用既有的资料校验、待办状态、截止确认、备份和
 
 ## Render 部署时使用的配置
 
-后续部署选择 Web Service，在平台私密环境变量中填写：
+在线版使用 Python Web Service，从 GitHub 的 `master` 分支部署。相关后端配置如下。
 
 | 变量 | 用途 |
 | --- | --- |
 | DATABASE_URL | 独立 PostgreSQL 数据库连接。 |
 | OPENAI_API_KEY | 项目维护者提供的 OpenAI Key。 |
-| OPENAI_MODEL | 本次要使用、且账户可调用的模型。 |
-| APP_ORIGIN | 该服务最终的 HTTPS 地址，用于请求来源检查与 Secure Cookie。 |
+| OPENAI_MODEL | 在线验收使用 `gpt-6.1-sol`。 |
+| APP_ORIGIN | 由启动命令从 Render 提供的 `RENDER_EXTERNAL_URL` 读取，用于请求来源检查与 Secure Cookie。 |
 | AI_DAILY_LIMIT | 每账号每日请求尝试次数，默认 30。 |
 
-构建命令为 `python -m pip install -r requirements-cloud.txt`；启动命令为 `python server.py --host 0.0.0.0 --port $PORT`。网页、后端、账号及数据使用同一套访问入口；数据库在外部保存，无需为 SQLite 购买磁盘。
+构建命令为 `python -m pip install -r requirements-cloud.txt`，启动命令如下。
 
-免费 Render 存在空闲休眠、唤醒等待和用量限制，Neon Free 也有计算、存储和网络额度。计划内不包含付费升级。部署前后会分别验证访问、AI 调用、重启与资料保留。
+```bash
+APP_ORIGIN="$RENDER_EXTERNAL_URL" python server.py --host 0.0.0.0 --port "$PORT"
+```
+
+Render 免费实例闲置后会休眠，首次访问可能需要等待。资料保存在独立的 Neon 数据库。参赛者在线验证了共享存储和 AI 流程，详见 [验证记录](VALIDATION.md)。
 
 ## 自动检查
 
