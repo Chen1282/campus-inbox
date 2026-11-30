@@ -8,6 +8,8 @@
 
 在线版可直接注册，使用 AI 无需填写密钥。免费实例闲置后会休眠，首次打开时可能需要等待唤醒。
 
+点击“AI 整理”后，请稍等片刻，等草稿出现。如果第一次提示连接失败（如 `Failed to fetch`），稍等后再试一次。
+
 ![拾页收件箱](docs/screenshots/01-inbox-desktop.jpg)
 
 ## 从源码启动
@@ -19,7 +21,7 @@ python scripts/doctor.py
 python server.py
 ```
 
-浏览器打开 **http://127.0.0.1:8765**。Windows 也可双击 `start.cmd`。保持终端运行；按 `Ctrl+C` 停止。首次打开先创建账号并登录，进入独立的空资料库。点击“载入演示资料”可以体验；8 条通知均为原创合成案例，日期相对载入当天生成，明确标为演示。
+在启动服务的电脑上，用浏览器打开 [http://127.0.0.1:8765](http://127.0.0.1:8765)。Windows 也可双击 `start.cmd`。保持终端运行；按 `Ctrl+C` 停止。首次打开先创建账号并登录，进入独立的空资料库。点击“载入演示资料”可以体验；8 条通知均为原创合成案例，日期相对载入当天生成，明确标为演示。
 
 若 `python` 命令不存在，安装 [Python 官方发行版](https://www.python.org/downloads/)，Windows 安装时勾选 Add Python to PATH。若端口已占用，可执行 `python server.py --port 8766`，然后打开对应端口。不要直接双击 `web/index.html`，它需要后端服务。
 
