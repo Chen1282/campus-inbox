@@ -14,6 +14,8 @@
 
 ## 从源码启动
 
+以下步骤用于在当前电脑运行源码。直接体验请点页面顶部的“在线体验拾页”。
+
 需要 **Python 3.11 或更新版本**、支持 SQLite FTS5 trigram 的 Python 发行版，以及近期版本的 Edge / Chrome / Firefox。本机 SQLite 模式使用 Python 标准库，**不需要 npm、pip、数据库服务或前端编译**。可选云数据库模式另需安装 PostgreSQL 驱动。
 
 ```bash
@@ -21,7 +23,9 @@ python scripts/doctor.py
 python server.py
 ```
 
-在启动服务的电脑上，用浏览器打开 [http://127.0.0.1:8765](http://127.0.0.1:8765)。Windows 也可双击 `start.cmd`。保持终端运行；按 `Ctrl+C` 停止。首次打开先创建账号并登录，进入独立的空资料库。点击“载入演示资料”可以体验；8 条通知均为原创合成案例，日期相对载入当天生成，明确标为演示。
+Windows 也可双击 `start.cmd` 启动。等终端显示 `Campus Inbox running` 后，保持窗口开启，在同一台电脑的浏览器地址栏输入 `http://127.0.0.1:8765`。按 `Ctrl+C` 可停止服务。
+
+首次打开先创建账号并登录，进入独立的空资料库。点击“载入演示资料”可以体验；8 条通知均为原创合成案例，日期相对载入当天生成，明确标为演示。
 
 若 `python` 命令不存在，安装 [Python 官方发行版](https://www.python.org/downloads/)，Windows 安装时勾选 Add Python to PATH。若端口已占用，可执行 `python server.py --port 8766`，然后打开对应端口。不要直接双击 `web/index.html`，它需要后端服务。
 
