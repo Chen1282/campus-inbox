@@ -4,7 +4,7 @@
 
 校园“信息碎片”聚合与稍后读工具，面向比赛、讲座与校园活动的报名和截止管理。原创开发的个人参赛项目。
 
-[在线体验拾页](https://campus-inbox-sdiu.onrender.com) · [评审验证指南](docs/REVIEWER-GUIDE.md) · [开发文档](docs/DEVELOPMENT.md)
+**[演示视频（MP4 下载）](https://github.com/Chen1282/campus-inbox/releases/tag/demo-v1.3.0)** · [在线体验拾页](https://campus-inbox-sdiu.onrender.com) · [评审验证指南](docs/REVIEWER-GUIDE.md) · [开发文档](docs/DEVELOPMENT.md)
 
 **评委可直接点击上方的“在线体验拾页”**。在浏览器注册后即可使用，无需下载代码、启动 Python 或填写 API Key。免费实例闲置后会休眠，首次打开时可能需要等待唤醒。
 
